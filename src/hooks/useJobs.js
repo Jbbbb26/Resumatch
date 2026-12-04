@@ -213,32 +213,25 @@ export function usePagedJobs(enabled, { keyword = '', location = '', filters, so
     setError('');
     try {
       const activeFilters = JSON.parse(filterKey);
-      let query = supabase.from('job_postings').select(JOB_SELECT, { count: 'exact' })
-        .eq('status', 'active').eq('is_archived', false);
-      const term = keyword.trim().replace(/[^\p{L}\p{N}\s-]/gu, ' ').replace(/\s+/g, ' ').trim();
-      if (term) query = query.or(`title.ilike.%${term}%,description.ilike.%${term}%,requirements.ilike.%${term}%`);
-      if (location.trim()) query = query.ilike('location', `%${location.trim().replace(/[%_]/g, '')}%`);
-      if (activeFilters.workTypes?.length) query = query.in('work_type', activeFilters.workTypes);
-      if (activeFilters.employmentTypes?.length) query = query.in('employment_type', activeFilters.employmentTypes);
-      if (activeFilters.experienceLevel) query = query.eq('experience_level', activeFilters.experienceLevel);
-      if (activeFilters.category) query = query.eq('job_category', activeFilters.category);
       const days = DATE_POSTED_OPTIONS.find((option) => option.value === activeFilters.datePosted)?.days;
-      if (days) query = query.gte('created_at', new Date(Date.now() - days * 86400000).toISOString());
-      if (activeFilters.salaryMin) query = query.gte('salary_max', Number(String(activeFilters.salaryMin).replace(/[,\s₱]/g, '')));
-      if (activeFilters.salaryMax) query = query.lte('salary_min', Number(String(activeFilters.salaryMax).replace(/[,\s₱]/g, '')));
-      query = sort === 'salary' ? query.order('salary_max', { ascending: false, nullsFirst: false })
-        : query.order('created_at', { ascending: false });
-      const { data, error: pageError, count } = await query.order('id').range(offset, offset + PAGE_SIZE - 1);
+      const toSalary = (value) => value ? Number(String(value).replace(/[,\s₱]/g, '')) : null;
+      const { data, error: pageError } = await supabase.rpc('search_public_jobs', {
+        p_keyword: keyword.trim(), p_location: location.trim(),
+        p_work_types: activeFilters.workTypes || [],
+        p_employment_types: activeFilters.employmentTypes || [],
+        p_experience_level: activeFilters.experienceLevel || '',
+        p_category: activeFilters.category || '',
+        p_salary_min: toSalary(activeFilters.salaryMin), p_salary_max: toSalary(activeFilters.salaryMax),
+        p_posted_after: days ? new Date(Date.now() - days * 86400000).toISOString() : null,
+        p_sort: sort === 'salary' ? 'salary' : 'newest',
+        p_offset: offset, p_limit: PAGE_SIZE + 1,
+      });
       if (pageError) throw pageError;
-      const rows = data || [];
-      const ids = [...new Set(rows.map((job) => job.recruiter_id).filter(Boolean))];
-      const companies = ids.length ? await fetchPublicEmployers(ids) : [];
+      const rows = (data || []).slice(0, PAGE_SIZE);
       if (requestId !== requestIdRef.current) return;
-      const names = new Map(companies.map((company) => [company.id, company.companyName]));
-      const page = rows.map((job) => ({ ...job, company_name: names.get(job.recruiter_id) || 'Company name not provided',
-        match: null, matchAnalysis: null }));
+      const page = rows.map((job) => ({ ...job, match: null, matchAnalysis: null }));
       setJobs((current) => offset ? [...current, ...page.filter((row) => !current.some((old) => old.id === row.id))] : page);
-      setHasMore(offset + rows.length < (count || 0));
+      setHasMore((data || []).length > PAGE_SIZE);
     } catch (loadError) { if (requestId === requestIdRef.current) setError(loadError.message || 'Unable to load jobs.'); }
     finally { if (requestId === requestIdRef.current) { setIsLoading(false); setIsLoadingMore(false); } }
   }, [enabled, filterKey, keyword, location, sort]);

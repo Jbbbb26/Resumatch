@@ -1,57 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../../supabaseClient.js';
-import { createApplicationForm } from '../../data/applicationForm';
-import { validateEmail, validateLocation, validateName, validatePhone, validateWebUrl } from '../../data/validation';
-
-const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
-
-function buildApplicationSnapshot(profile, authUser, resumeFile) {
-  const resumeData = profile?.resume_data && typeof profile.resume_data === 'object'
-    ? profile.resume_data : {};
-  const populatedProfile = {
-    ...profile,
-    email: authUser?.email || profile?.email || '',
-    // The parsed resume may have skills even if the top-level skills column is empty.
-    skills: Array.isArray(profile?.skills) && profile.skills.length ? profile.skills : (resumeData.skills || []),
-    education: Array.isArray(profile?.education) && profile.education.length ? profile.education : (resumeData.education || []),
-  };
-  const base = createApplicationForm(populatedProfile);
-  const fullName = base.fullName.trim() || String(authUser?.user_metadata?.full_name || authUser?.user_metadata?.name || '').trim();
-  const education = Array.isArray(base.education) ? base.education.filter((entry) =>
-    hasText(String(entry.degreeLevel || '')) || hasText(String(entry.fieldOfStudy || '')) || hasText(String(entry.school || ''))
-  ) : [];
-
-  return {
-    ...base,
-    fullName,
-    education,
-    languages: (base.languages || []).filter((entry) => hasText(String(entry.language || ''))),
-    qualifications: (base.qualifications || []).filter((entry) => hasText(String(entry.name || ''))),
-    // Preserve all parsed experience in the saved applicant_details JSON snapshot.
-    experience: Array.isArray(resumeData.experience) ? resumeData.experience : [],
-    // The resume is referenced in Storage, not duplicated or re-uploaded.
-    resumeBucket: resumeFile ? 'resumes' : null,
-    resumeFilePath: resumeFile?.name || null,
-    resumeFileName: resumeFile ? (resumeData.originalFileName || resumeFile.name || null) : null,
-    resumeFileUrl: resumeFile?.existingUrl || null,
-  };
-}
-
-function getMissingInformation(details) {
-  const missing = [];
-  if (validateName(details.fullName)) missing.push('Full name');
-  if (validateEmail(details.email)) missing.push('Valid email');
-  if (validatePhone(details.phone)) missing.push('Valid phone number');
-  if (validateLocation(details.location, 'Location')) missing.push('Location');
-  if (validateWebUrl(details.profileUrl, 'Portfolio URL')) missing.push('Valid portfolio URL');
-  if (!details.resumeFilePath && !details.resumeFileUrl) missing.push('Uploaded resume');
-  if (!details.education?.some((entry) => hasText(String(entry.school || '')) &&
-    (hasText(String(entry.degreeLevel || '')) || hasText(String(entry.fieldOfStudy || ''))))) {
-    missing.push('Education');
-  }
-  if (!details.skills?.length) missing.push('Skills');
-  return missing;
-}
+import { buildApplicationSnapshot, getMissingInformation } from '../../data/applicationSnapshot';
+import { resolveActiveResume } from '../../data/activeResume';
 
 function CheckIcon({ good }) {
   return good ? (
@@ -63,8 +13,7 @@ function CheckIcon({ good }) {
 
 /**
  * Quick Apply: read the candidate's latest saved profile and resume, then let them
- * explicitly confirm before using the existing apply_to_job RPC through onSubmit.
- * This replaces the long repeat-entry form, not the Supabase submission logic.
+ * explicitly confirm before sending the reviewed details to the application API.
  */
 export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, submitError, onSubmit, onClose, onEditProfile }) {
   const [snapshot, setSnapshot] = useState(null);
@@ -96,15 +45,8 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
         .maybeSingle();
       if (profileError) throw profileError;
 
-      const { data: objects, error: storageError } = await supabase.storage
-        .from('resumes').list('', { search: `${authUser.id}-resume.` });
-      if (storageError) throw new Error(`Could not check the uploaded resume: ${storageError.message}`);
-      const uploaded = (objects || [])
-        .filter((file) => file.name?.startsWith(`${authUser.id}-resume.`))
-        .sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0))[0];
-      // Some existing candidate records store a reference directly on the profile.
-      const savedResumeUrl = freshProfile?.resumeFileUrl || freshProfile?.resume_file_url;
-      const resumeFile = uploaded || (hasText(savedResumeUrl) ? { existingUrl: savedResumeUrl } : null);
+      const { file: resumeFile, error: storageError } = await resolveActiveResume(supabase, authUser.id, freshProfile);
+      if (storageError) throw new Error('Could not check the uploaded resume. Try again.');
       setSnapshot(buildApplicationSnapshot(freshProfile || profile || {}, authUser, resumeFile));
     } catch (error) {
       setLoadError(error?.message || 'Could not retrieve your saved candidate information.');
@@ -153,7 +95,7 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
     pendingRef.current = true;
     setLocalError('');
     try {
-      const result = await onSubmit({ ...snapshot });
+      const result = await onSubmit(snapshot, consent);
       if (result?.success === false) setLocalError(result.error || 'Application could not be submitted.');
     } catch (error) {
       setLocalError(error?.message || 'Application could not be submitted.');
@@ -219,7 +161,7 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
                   <p><span className="font-bold">Phone:</span> {snapshot.phone || 'Not provided'}</p>
                   <p><span className="font-bold">Location:</span> {snapshot.location || 'Not provided'}</p>
                   {snapshot.education?.length > 0 && <p><span className="font-bold">Education:</span> {snapshot.education.map((item) => [item.degreeLevel, item.fieldOfStudy, item.school].filter(Boolean).join(' · ')).join('; ')}</p>}
-                  <p className="mt-2">Your saved profile details, education, skills, and resume reference will be included in the application. The resume file itself is not duplicated.</p>
+                  <p className="mt-2">Your saved profile details, education, skills, and resume reference will be included in the application. The PDF shared with this application is preserved when you update your profile.</p>
                 </div>
               )}
 

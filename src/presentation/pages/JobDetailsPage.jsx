@@ -215,9 +215,9 @@ export default function JobDetailsPage() {
       {viewer === 'guest' ? (
         <GuestHeader isDarkMode={isDarkMode} toggleTheme={() => setIsDarkMode((value) => !value)} />
       ) : viewer === 'recruiter' ? (
-        <TopHeader user={headerUser} isDarkMode={isDarkMode} toggleTheme={() => setIsDarkMode((value) => !value)} openProfile={() => navigate('/recruiter-dashboard')} logout={handleLogout} onHome={() => navigate('/recruiter-dashboard')} onNotificationSelect={() => navigate('/recruiter-dashboard')} />
+        <TopHeader user={headerUser} isDarkMode={isDarkMode} toggleTheme={() => setIsDarkMode((value) => !value)} openProfile={() => navigate('/recruiter-dashboard')} logout={handleLogout} onHome={() => navigate('/recruiter-dashboard')} onNotificationSelect={(notification) => navigate(notification?.type === 'new_message' && notification.application_id ? `/messages?application=${notification.application_id}` : '/recruiter-dashboard')} />
       ) : (
-        <TopHeader user={user} isDarkMode={isDarkMode} toggleTheme={() => setIsDarkMode((value) => !value)} openProfile={() => navigate('/candidate-dashboard')} logout={handleLogout} openApplications={() => navigate('/candidate-dashboard')} applicationsCount={0} onNotificationSelect={(notification) => navigate(notification?.application_id ? `/candidate-dashboard?application=${notification.application_id}` : '/candidate-dashboard')} />
+        <TopHeader user={user} isDarkMode={isDarkMode} toggleTheme={() => setIsDarkMode((value) => !value)} openProfile={() => navigate('/candidate-dashboard')} logout={handleLogout} openApplications={() => navigate('/candidate-dashboard')} applicationsCount={0} onNotificationSelect={(notification) => navigate(notification?.type === 'new_message' && notification.application_id ? `/messages?application=${notification.application_id}` : notification?.application_id ? `/candidate-dashboard?application=${notification.application_id}` : '/candidate-dashboard')} />
       )}
       <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
         {viewer === 'guest' ? (

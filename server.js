@@ -9,6 +9,7 @@ import { validateJobFields, validateSalary } from './src/data/validation.js';
 import dns from 'node:dns';
 import { createLoginHandler } from './loginLimiter.js';
 import { createParseResumeHandler } from './resumeParser.js';
+import { createSubmitApplicationHandler } from './submitApplication.js';
 import { paginationParams } from './src/data/pagination.js';
 
 // Prefer IPv4 when a host has both IPv4 and IPv6 addresses. Flaky home IPv6
@@ -128,17 +129,28 @@ app.post('/api/login', createLoginHandler({
 }));
 app.post('/api/post-job', requireUser, requireRecruiter, async (req, res) => {
   const { job, error: fieldError } = pickJobFields(req.body);
+  const draftId = req.body?.draftId;
+  if (draftId != null && (typeof draftId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(draftId))) {
+    return res.status(400).json({ success: false, message: 'Invalid listing draft ID.' });
+  }
   if (fieldError) return res.status(400).json({ success: false, message: fieldError });
   const validationError = Object.values(validateJobFields(job)).find(Boolean);
   if (validationError) return res.status(400).json({ success: false, message: validationError });
 
   try {
+    if (draftId) {
+      const { data: existing, error } = await supabase.from('job_postings').select('*')
+        .eq('id', draftId).eq('recruiter_id', req.user.id).maybeSingle();
+      if (error) throw error;
+      if (existing) return res.json({ success: true, data: existing, reused: true });
+    }
     const vectorArray = await embedJob(job);
 
     const payload = {
       ...job,
+      ...(draftId ? { id: draftId, publication_pending: true } : {}),
       recruiter_id: req.user.id,
-      status: 'active', hiring_status: 'open', is_archived: false,
+      status: 'active', hiring_status: draftId ? 'closed' : 'open', is_archived: Boolean(draftId),
       archived_at: null, closed_at: null, job_embedding: vectorArray,
     };
     const { data, error } = await supabase
@@ -160,8 +172,8 @@ app.post('/api/post-job', requireUser, requireRecruiter, async (req, res) => {
 // Recruiters can filter their own listings; archived jobs are excluded by default.
 app.get('/api/jobs', requireUser, requireRecruiter, async (req, res) => {
   const status = req.query.status || 'all';
-  if (!['open', 'closed', 'archived', 'all'].includes(status)) {
-    return res.status(400).json({ success: false, message: 'Status must be open, closed, archived, or all.' });
+  if (!['open', 'closed', 'archived', 'drafts', 'all'].includes(status)) {
+    return res.status(400).json({ success: false, message: 'Status must be open, closed, archived, drafts, or all.' });
   }
 
   try {
@@ -175,7 +187,8 @@ app.get('/api/jobs', requireUser, requireRecruiter, async (req, res) => {
 
     if (status === 'open') query = query.eq('is_archived', false).eq('hiring_status', 'open');
     if (status === 'closed') query = query.eq('is_archived', false).eq('hiring_status', 'closed');
-    if (status === 'archived') query = query.eq('is_archived', true);
+    if (status === 'archived') query = query.eq('is_archived', true).eq('publication_pending', false);
+    if (status === 'drafts') query = query.eq('publication_pending', true);
     if (status === 'all') query = query.eq('is_archived', false);
 
     const { data, error, count } = await query;
@@ -194,7 +207,8 @@ const updateOwnedJob = async (req, res, updates, operation, requireUnarchived = 
       .from('job_postings')
       .update(updates)
       .eq('id', req.params.id)
-      .eq('recruiter_id', req.user.id);
+      .eq('recruiter_id', req.user.id)
+      .eq('publication_pending', false);
     if (requireUnarchived) query = query.eq('is_archived', false);
     const { data, error } = await query.select().maybeSingle();
 
@@ -226,6 +240,20 @@ app.patch('/api/jobs/:id/hiring-status', requireUser, requireRecruiter, async (r
     closed_at: hiringStatus === 'closed' ? new Date().toISOString() : null,
   };
   return updateOwnedJob(req, res, updates, 'Update Hiring Status', true);
+});
+
+app.patch('/api/jobs/:id/publish', requireUser, requireRecruiter, async (req, res) => {
+  const { data, error } = await supabase.from('job_postings')
+    .update({ publication_pending: false, is_archived: false, hiring_status: 'open' })
+    .eq('id', req.params.id).eq('recruiter_id', req.user.id).eq('publication_pending', true)
+    .select().maybeSingle();
+  if (error) return res.status(500).json({ success: false, message: 'Could not publish this draft. Try again.' });
+  if (data) return res.json({ success: true, data });
+  const { data: existing } = await supabase.from('job_postings').select('*')
+    .eq('id', req.params.id).eq('recruiter_id', req.user.id)
+    .eq('publication_pending', false).eq('is_archived', false).maybeSingle();
+  return existing ? res.json({ success: true, data: existing })
+    : res.status(404).json({ success: false, message: 'Listing draft was not found.' });
 });
 
 // Edit an existing job listing. Only the recruiter who owns it can update it.
@@ -276,7 +304,10 @@ app.put('/api/jobs/:id', requireUser, requireRecruiter, async (req, res) => {
 
 // Read a candidate's PDF resume with Gemini. Failures return a reason and a
 // next step for the candidate (see resumeParser.js).
-app.post('/api/parse-resume', requireUser, createParseResumeHandler({ supabase, ai }));
+const parseResume = createParseResumeHandler({ supabase, ai });
+app.post('/api/parse-resume', requireUser, parseResume);
+app.put('/api/resume', requireUser, express.raw({ type: 'application/pdf', limit: 10 * 1024 * 1024 }), parseResume);
+app.post('/api/applications', requireUser, createSubmitApplicationHandler({ supabase, ai }));
 
 // Per-requirement match analysis for the signed-in candidate (see matchAnalysis.js).
 // Body: { jobIds: string[] } (max 25). Returns { success, data: { [jobId]: analysis } }.

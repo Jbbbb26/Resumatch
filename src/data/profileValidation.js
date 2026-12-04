@@ -36,7 +36,13 @@ export function profileValidation(phone, location, links, experiences, education
   education.forEach((item, index) => {
     errors[`education_${index}_degree`] = validateRequiredText(item.degree ?? item.degreeLevel ?? item.fieldOfStudy, 'Degree', 150);
     errors[`education_${index}_school`] = validateRequiredText(item.school, 'School', 150);
-    errors[`education_${index}_year`] = validateOptionalText(item.year, 'Years attended', 60);
+    const year = String(item.year ?? '').trim();
+    const period = /^(\d{4})(?:\s*[-\u2013\u2014]\s*(\d{4}|present|current))?$/i.exec(year);
+    const lastYear = new Date().getFullYear() + 1;
+    if (year && (!period || Number(period[1]) < 1900 || Number(period[1]) > lastYear ||
+      (period[2] && /^\d/.test(period[2]) && (Number(period[2]) < Number(period[1]) || Number(period[2]) > lastYear)))) {
+      errors[`education_${index}_year`] = 'Enter a valid year or year range, such as 2020–2024 or 2024–Present.';
+    }
   });
   errors.skills = skills.length > 50 ? 'Add no more than 50 skills.'
     : skills.map((skill) => validateRequiredText(skill, 'Each skill', 80)).find(Boolean) || '';

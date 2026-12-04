@@ -16,6 +16,7 @@ const uploadFileWithProgress = async (path, file, onProgress) => {
   await new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open('POST', url);
+    request.timeout = 60000;
     request.setRequestHeader('Authorization', `Bearer ${session.access_token}`);
     request.setRequestHeader('apikey', import.meta.env.VITE_SUPABASE_ANON_KEY);
     request.setRequestHeader('Content-Type', file.type);
@@ -37,6 +38,7 @@ const uploadFileWithProgress = async (path, file, onProgress) => {
       }
     });
     request.addEventListener('error', () => reject(new Error('Network error while uploading this attachment.')));
+    request.addEventListener('timeout', () => reject(new Error('Attachment upload timed out. Try again.')));
     request.addEventListener('abort', () => reject(new Error('Attachment upload was interrupted.')));
     request.send(file);
   });
@@ -120,22 +122,57 @@ export function useJobAttachments(jobId, recruiterId, enabled = true) {
     const failed = [];
 
     for (const entry of pending) {
-      const filePath = `${recruiterId}/${targetJobId}/${createId()}-${sanitizeFilename(entry.file.name)}`;
+      const filePath = `${recruiterId}/${targetJobId}/${entry.id}-${sanitizeFilename(entry.file.name)}`;
       setFiles((current) => current.map((item) => item.id === entry.id
         ? { ...item, status: 'uploading', progress: 0, error: '' }
         : item));
+      const bucket = supabase.storage.from(BUCKET);
+      const attachmentFields = 'id, job_id, file_name, file_path, file_size, mime_type, uploaded_by, created_at';
+      const lookup = () => supabase.from('job_listing_attachments')
+        .select(attachmentFields).eq('file_path', filePath).maybeSingle();
+
+      let attachment;
       try {
-        await uploadFileWithProgress(filePath, entry.file, (progress) => {
-          setFiles((current) => current.map((item) => item.id === entry.id
-            ? { ...item, progress }
-            : item));
-        });
-      } catch (uploadError) {
-        const { error: cleanupError } = await supabase.storage.from(BUCKET).remove([filePath]);
-        if (cleanupError) {
-          console.error('Failed upload cleanup error:', cleanupError);
-          setError(`Upload failed for ${entry.file.name}, and cleanup failed: ${cleanupError.message}`);
+        const { data: existing, error: lookupError } = await lookup();
+        if (lookupError) throw lookupError;
+        attachment = existing;
+        if (!attachment) {
+          try {
+            await uploadFileWithProgress(filePath, entry.file, (progress) => {
+              setFiles((current) => current.map((item) => item.id === entry.id ? { ...item, progress } : item));
+            });
+          } catch (uploadError) {
+            // The server may have saved the object before the response was lost.
+            const { data: stored, error: storageError } = await bucket.info(filePath);
+            if (storageError || !stored || Number(stored.size ?? stored.metadata?.size) !== entry.file.size) {
+              throw uploadError;
+            }
+          }
+
+          setFiles((current) => current.map((item) => item.id === entry.id ? { ...item, progress: 95 } : item));
+          const { data, error: insertError } = await supabase.from('job_listing_attachments')
+            .insert({
+              job_id: targetJobId,
+              file_name: entry.file.name,
+              file_path: filePath,
+              file_size: entry.file.size,
+              mime_type: entry.file.type,
+              uploaded_by: recruiterId,
+            })
+            .select(attachmentFields).single();
+          attachment = data;
+          if (insertError) {
+            const { data: recovered, error: recoveryError } = await lookup();
+            attachment = recovered;
+            if (!attachment) {
+              // Only remove a file after a confirmed database rejection. Leave
+              // uncertain writes available for retry under the same file path.
+              if (!recoveryError && insertError.code) await bucket.remove([filePath]);
+              throw insertError;
+            }
+          }
         }
+      } catch (uploadError) {
         failed.push(entry.id);
         setFiles((current) => current.map((item) => item.id === entry.id
           ? { ...item, status: 'error', progress: 0, error: uploadError.message }
@@ -143,38 +180,7 @@ export function useJobAttachments(jobId, recruiterId, enabled = true) {
         continue;
       }
 
-      setFiles((current) => current.map((item) => item.id === entry.id
-        ? { ...item, status: 'uploading', progress: 95 }
-        : item));
-      const { data: authData } = await supabase.auth.getUser();
-      const { data: attachment, error: insertError } = await supabase
-        .from('job_listing_attachments')
-        .insert([{
-          job_id: targetJobId,
-          file_name: entry.file.name,
-          file_path: filePath,
-          file_size: entry.file.size,
-          mime_type: entry.file.type,
-          uploaded_by: authData.user?.id || recruiterId,
-        }])
-        .select('id, job_id, file_name, file_path, file_size, mime_type, uploaded_by, created_at')
-        .single();
-
-      if (insertError) {
-        const { error: cleanupError } = await supabase.storage.from(BUCKET).remove([filePath]);
-        if (cleanupError) {
-          console.error('Attachment cleanup failed:', cleanupError);
-          setError(`Could not save ${entry.file.name}; file cleanup also failed: ${cleanupError.message}`);
-        }
-        failed.push(entry.id);
-        setFiles((current) => current.map((item) => item.id === entry.id
-          ? { ...item, status: 'error', progress: 0, error: insertError.message }
-          : item));
-        if (!cleanupError) setError(`Could not save ${entry.file.name}: ${insertError.message}`);
-        continue;
-      }
-
-      setAttachments((current) => [...current, { ...attachment, uploadStatus: 'uploaded' }]);
+      setAttachments((current) => [...current.filter((item) => item.id !== attachment.id), { ...attachment, uploadStatus: 'uploaded' }]);
       setFiles((current) => current.map((item) => item.id === entry.id
         ? { ...item, status: 'uploaded', progress: 100, error: '' }
         : item));

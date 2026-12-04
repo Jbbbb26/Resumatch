@@ -151,7 +151,8 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
                   </button>
                   {user?.id && (
                     <button type="button" onClick={() => { setIsDropdownOpen(false); setEmailPreferencesOpen(true); }}
-                      className={`w-full px-5 py-2.5 text-left text-sm ${isDarkMode ? 'text-slate-200 hover:bg-white/5' : 'text-slate-700 hover:bg-slate-50'}`}>
+                      className={`group flex w-full items-center gap-3 px-5 py-2.5 text-left text-sm ${isDarkMode ? 'text-slate-200 hover:bg-white/5' : 'text-slate-700 hover:bg-slate-50'}`}>
+                      <svg className={`h-4 w-4 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></svg>
                       Email preferences
                     </button>
                   )}

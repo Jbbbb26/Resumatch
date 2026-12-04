@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { resumeVersionPrefix } from './src/data/activeResume.js';
 // POST /api/parse-resume: read a candidate's PDF resume with Gemini and fill in
 // their profile. When the resume can't be read, the response says why and what
 // to do next: { success: false, code, message, nextStep, retryable }.
@@ -187,12 +189,9 @@ export function interpretReply(text, { encrypted = false } = {}) {
 }
 
 export function createParseResumeHandler({ supabase, ai }) {
-  const fail = async (res, userId, code, cause) => {
+  const fail = (res, code, cause) => {
     const info = RESUME_ERRORS[code] || RESUME_ERRORS.UNKNOWN;
     console.error(`Resume read failed [${code}]:`, cause?.message || cause || '');
-    // Best effort: remember why, so the profile can show it later.
-    await supabase.from('candidate_profiles').update({ resume_status: `Not read: ${code}` }).eq('id', userId)
-      .then(() => {}, () => {});
     return res.status(info.status).json({
       success: false, code, message: info.message, nextStep: info.nextStep, retryable: info.retryable,
       error: info.message, // kept for older clients
@@ -200,25 +199,33 @@ export function createParseResumeHandler({ supabase, ai }) {
   };
 
   return async function parseResumeHandler(req, res) {
-    const { userId, fileName, originalFileName } = req.body || {};
-    if (userId !== req.user.id || !String(fileName || '').startsWith(req.user.id)) {
+    const replacing = req.method === 'PUT';
+    const userId = req.user.id;
+    const fileName = replacing ? resumeVersionPrefix(userId) + randomUUID() + '.pdf' : req.body?.fileName;
+    let originalFileName = req.body?.originalFileName;
+    if (replacing) {
+      try { originalFileName = decodeURIComponent(req.headers['x-resume-filename'] || ''); }
+      catch { return fail(res, 'NOT_PDF'); }
+      if (!/\.pdf$/i.test(originalFileName) || !Buffer.isBuffer(req.body)) return fail(res, 'NOT_PDF');
+    } else if (req.body?.userId !== userId || !String(fileName || '').startsWith(userId + '-resume.')) {
       return res.status(403).json({ success: false, error: 'You can only parse your own resume.', message: 'You can only read your own resume.' });
     }
     console.log(`Processing file: ${fileName} for user: ${userId}`);
 
-    let buffer;
-    try {
+    let buffer = replacing ? req.body : null;
+    if (!replacing) try {
       const { data: fileData, error: downloadError } = await supabase.storage.from('resumes').download(fileName);
       if (downloadError || !fileData) throw new ResumeReadError('FILE_MISSING', downloadError);
       buffer = Buffer.from(await fileData.arrayBuffer());
     } catch (error) {
-      return fail(res, userId, error.code || 'FILE_MISSING', error);
+      return fail(res, error.code || 'FILE_MISSING', error);
     }
 
     let structuredData;
     let vectorArray;
     try {
       const { encrypted } = inspectPdf(buffer);
+      if (replacing && encrypted) throw new ResumeReadError('PASSWORD_PROTECTED');
       const response = await generateResumeContent(ai,
         [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
       structuredData = interpretReply(response?.text, { encrypted });
@@ -228,7 +235,7 @@ export function createParseResumeHandler({ supabase, ai }) {
       vectorArray = embeddingResult?.embeddings?.[0]?.values;
       if (!Array.isArray(vectorArray)) throw new Error('Embedding service returned no vector.');
     } catch (error) {
-      return fail(res, userId, classifyAiError(error), error);
+      return fail(res, classifyAiError(error), error);
     }
 
     try {
@@ -243,11 +250,21 @@ export function createParseResumeHandler({ supabase, ai }) {
       const contact = mergeResumeContact(existing, { phone: extractedPhone, location: extractedLocation });
       const resumeData = {
         ...resumeFields,
+        ...(replacing
+          ? { activeFile: { name: fileName, metadata: { size: buffer.length } } }
+          : Object.hasOwn(existing?.resume_data || {}, 'activeFile') ? { activeFile: existing.resume_data.activeFile } : {}),
         ...(links && { links }),
         ...(displayName && { originalFileName: displayName }),
       };
 
-      const { error: updateError } = await supabase.from('candidate_profiles').update({
+      if (replacing) {
+        if (!existing) throw new Error('Candidate profile is unavailable.');
+        const { error: uploadError } = await supabase.storage.from('resumes')
+          .upload(fileName, buffer, { contentType: 'application/pdf', upsert: false });
+        if (uploadError) throw uploadError;
+      }
+
+      const update = supabase.from('candidate_profiles').update({
         resume_data: resumeData,
         skills: structuredData.skills,
         experience: structuredData.experience,
@@ -257,11 +274,21 @@ export function createParseResumeHandler({ supabase, ai }) {
         resume_status: 'Parsed successfully',
         last_synced: new Date().toISOString(),
       }).eq('id', userId);
-      if (updateError) throw updateError;
+      if (replacing) {
+        const { data: saved, error: updateError } = await update.select('id').maybeSingle();
+        if (updateError || !saved) {
+          // If the server confirmed failure, the file was never made active.
+          if (!updateError || updateError.code) await supabase.storage.from('resumes').remove([fileName]);
+          throw updateError || new Error('Candidate profile is unavailable.');
+        }
+      } else {
+        const { error: updateError } = await update;
+        if (updateError) throw updateError;
+      }
       console.log('Resume parsed and vectorized.');
       return res.json({ success: true, data: { ...resumeData, ...contact }, message: 'Resume parsed and vectorized successfully.' });
     } catch (error) {
-      return fail(res, userId, 'SAVE_FAILED', error);
+      return fail(res, 'SAVE_FAILED', error);
     }
   };
 }

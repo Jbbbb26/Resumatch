@@ -83,3 +83,14 @@ test('pipeline permits forward moves and rejection, but closes hired and rejecte
   assert.equal(terminalMessageStatus({ stage: 'rejected' }), 'Rejected');
   assert.equal(terminalMessageStatus({ status: 'Hired' }), 'Hired');
 });
+
+test('education accepts imported year ranges and rejects reversed ranges and arbitrary text', () => {
+  for (const year of ['2023', '2019–2024', '2023-Present']) {
+    const result = profileValidation('', '', {}, [], [{ degree: 'BS', school: 'State University', year }], []);
+    assert.equal(result.education_0_year, undefined);
+  }
+  for (const year of ['2024–2019', 'soon', '3020', '2019?2024']) {
+    const result = profileValidation('', '', {}, [], [{ degree: 'BS', school: 'State University', year }], []);
+    assert.ok(result.education_0_year);
+  }
+});

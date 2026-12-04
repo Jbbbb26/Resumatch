@@ -8,6 +8,7 @@ create table if not exists public.notification_preferences (
   updated_at timestamptz not null default now()
 );
 alter table public.notification_preferences enable row level security;
+grant select, insert, update on public.notification_preferences to authenticated;
 create policy "Users read own notification preferences" on public.notification_preferences
   for select to authenticated using (user_id = (select auth.uid()));
 create policy "Users create own notification preferences" on public.notification_preferences
@@ -17,6 +18,9 @@ create policy "Users update own notification preferences" on public.notification
   with check (user_id = (select auth.uid()));
 
 -- A generic notification avoids copying private message text into email/logs.
+alter table public.notifications drop constraint if exists notifications_type_check;
+alter table public.notifications add constraint notifications_type_check
+  check (type in ('new_applicant','reapplied','status_changed','interview_updated','withdrawn','new_message'));
 create or replace function public.notify_new_application_message()
 returns trigger language plpgsql security definer set search_path = '' as $$
 declare v_job_id uuid;

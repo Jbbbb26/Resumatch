@@ -29,3 +29,6 @@ dist-ssr
 
 # Supabase CLI generated state
 supabase/.temp/
+
+# Local investigation and generated scratch files
+tmp/

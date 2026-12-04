@@ -1,4 +1,4 @@
-import { jobTextOnly } from './services/jobText';
+import { jobTextOnly } from './services/jobText.js';
 export const DEGREE_LEVELS = [
   'High school',
   'Vocational',
@@ -96,10 +96,12 @@ export const createEmptyLanguage = () => ({
 
 export function createApplicationForm(profile = {}) {
   const resume = profile.resume_data || {};
-  const education = resume.education || profile.education || [];
+  const objectRows = (items) => Array.isArray(items) ? items.filter((item) => item && typeof item === 'object') : [];
+  const education = objectRows(resume.education || profile.education);
   const skills = profile.skills || resume.skills || [];
-  const languages = resume.languages || profile.languages || [];
-  const qualifications = resume.qualifications || profile.qualifications || [];
+  const rawLanguages = resume.languages || profile.languages;
+  const languages = Array.isArray(rawLanguages) ? rawLanguages.filter(Boolean) : [];
+  const qualifications = objectRows(resume.qualifications || profile.qualifications);
 
   return {
     fullName: [profile.firstName, profile.lastName].filter(Boolean).join(' '),
@@ -123,7 +125,8 @@ export function createApplicationForm(profile = {}) {
     })),
     skills: (Array.isArray(skills) ? skills : [])
       .map((skill) => typeof skill === 'string' ? skill : skill?.name)
-      .filter(Boolean)
+      .filter((skill) => typeof skill === 'string' && skill.trim())
+      .map((skill) => skill.trim())
       .slice(0, 15),
     languages: languages.length
       ? languages.map((item) => ({

@@ -329,7 +329,8 @@ export default function MessagesPage() {
         openProfile={() => navigate(dashboard)}
         logout={async () => { const result = await logoutUser(); if (result.success) navigate('/login'); }}
         onHome={() => navigate(dashboard)}
-        onNotificationSelect={(notification) => navigate(user.role === 'recruiter' || !notification?.application_id
+        onNotificationSelect={(notification) => notification?.type === 'new_message' && notification.application_id
+          ? select(notification.application_id) : navigate(user.role === 'recruiter' || !notification?.application_id
           ? dashboard : `/candidate-dashboard?application=${notification.application_id}`)}
       />
       <main className="mx-auto flex min-h-0 w-full max-w-[1200px] flex-1 p-0 sm:p-4">

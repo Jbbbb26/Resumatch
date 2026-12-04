@@ -68,3 +68,41 @@ test('resume parsing fills only missing saved contact fields', async () => {
   assert.equal(updatePayload.resume_data.links.github, 'https://github.com/example');
   assert.equal(embeddingInput, embeddingInput.toLowerCase());
 });
+
+test('replacement validates bytes before storage and activates only a successfully parsed version', async () => {
+  const calls = [];
+  const existing = { resume_data: { activeFile: { name: 'versions/candidate-1/previous.pdf' } } };
+  const supabase = {
+    storage: { from: () => ({
+      upload: async (path, _, options) => { calls.push({ path, options }); return { error: null }; },
+    }) },
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: existing }) }) }),
+      update: (payload) => {
+        calls.push(payload);
+        return { eq: () => ({ select: () => ({ maybeSingle: async () => ({ data: { id: 'candidate-1' } }) }) }) };
+      },
+    }),
+  };
+  const ai = { models: {
+    generateContent: async () => ({ text: '{"skills":["JavaScript"]}' }),
+    embedContent: async () => ({ embeddings: [{ values: [0.1] }] }),
+  } };
+  const parse = createParseResumeHandler({ supabase, ai });
+  const request = { method: 'PUT', user: { id: 'candidate-1' }, headers: { 'x-resume-filename': 'Resume.pdf' } };
+  const response = { json(value) { this.body = value; return this; }, status(code) { this.code = code; return this; } };
+  await parse({ ...request, body: Buffer.from('text pretending to be a PDF') }, response);
+  assert.equal(response.body.code, 'NOT_PDF');
+  assert.equal(calls.length, 0);
+
+  await parse({ ...request, body: Buffer.from('%PDF-1.4\n/Encrypt') }, response);
+  assert.equal(response.body.code, 'PASSWORD_PROTECTED');
+  assert.equal(calls.length, 0);
+
+  await parse({ ...request, body: Buffer.from('%PDF-1.4\nresume') }, response);
+  assert.equal(response.body.success, true);
+  assert.match(calls[0].path, /^versions\/candidate-1\/[a-f0-9-]+\.pdf$/);
+  assert.equal(calls[0].options.upsert, false);
+  assert.equal(calls[1].resume_data.activeFile.name, calls[0].path);
+  assert.notEqual(calls[1].resume_data.activeFile.name, existing.resume_data.activeFile.name);
+});

@@ -490,6 +490,7 @@ export default function CandidateDashboard() {
   const [savedError, setSavedError] = useState('');
   const [applications, setApplications] = useState([]);
   const [applicationIndex, setApplicationIndex] = useState({});
+  const checkedJobIdsRef = useRef(new Set());
   const [applicationsLoading, setApplicationsLoading] = useState(false);
   const [applicationsLoadingMore, setApplicationsLoadingMore] = useState(false);
   const [hasMoreApplications, setHasMoreApplications] = useState(false);
@@ -514,17 +515,22 @@ export default function CandidateDashboard() {
   });
   const jobs = useMemo(() => [...new Map([...allJobs, ...recommendationPool].map((job) => [job.id, job])).values()], [allJobs, recommendationPool]);
   const visibleJobIds = jobs.map((job) => job.id).sort().join(',');
+  useEffect(() => { checkedJobIdsRef.current.clear(); setApplicationIndex({}); }, [user?.id]);
   useEffect(() => {
     if (!user?.id || !visibleJobIds) return undefined;
+    const newIds = visibleJobIds.split(',').filter((id) => !checkedJobIdsRef.current.has(id));
+    if (!newIds.length) return undefined;
+    newIds.forEach((id) => checkedJobIdsRef.current.add(id));
     let active = true;
     supabase.from('applications').select('id,job_id,status,applied_at,status_updated_at')
-      .eq('candidate_id', user.id).in('job_id', visibleJobIds.split(','))
+      .eq('candidate_id', user.id).in('job_id', newIds)
       .then(({ data, error }) => {
-        if (!active || error) return;
-        setApplicationIndex(Object.fromEntries((data || []).map((app) => [app.job_id, {
+        if (!active) return;
+        if (error) { newIds.forEach((id) => checkedJobIdsRef.current.delete(id)); return; }
+        setApplicationIndex((current) => ({ ...current, ...Object.fromEntries((data || []).map((app) => [app.job_id, {
           id: app.id, jobId: app.job_id, status: app.status,
           appliedAt: app.applied_at, statusUpdatedAt: app.status_updated_at,
-        }])));
+        }])) }));
       });
     return () => { active = false; };
   }, [user?.id, visibleJobIds]);
@@ -837,6 +843,7 @@ export default function CandidateDashboard() {
   const visibleSavedJobs = savedJobs.filter((saved) => saved.job_postings
     && !saved.job_postings.is_archived
     && (saved.job_postings.hiring_status || 'open') === 'open');
+  const applicationForJob = (jobId) => applications.find((item) => item.jobId === jobId) || applicationIndex[jobId] || null;
 
   // Job cards always open the modal. A saved job may be outside the search results;
   // fetch its full details in that case rather than showing an empty modal.
@@ -927,6 +934,9 @@ export default function CandidateDashboard() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onNotificationSelect={(notification) => {
+          if (notification?.type === 'new_message' && notification.application_id) {
+            navigate(`/messages?application=${notification.application_id}`); return;
+          }
           if (notification?.application_id) setDetailApplicationId(notification.application_id);
           else { setApplicationsOpen(true); loadApplications(user.id); }
         }}
@@ -945,7 +955,7 @@ export default function CandidateDashboard() {
         <div className={`flex flex-col md:flex-row items-center gap-3 p-2 rounded-2xl border mb-8 shadow-lg transition-colors ${isDarkMode ? 'bg-[#121b27] border-white/5' : 'bg-white border-slate-200'}`}>
           <div className={`flex-1 flex items-center px-4 w-full border-b md:border-b-0 md:border-r pb-2 md:pb-0 ${isDarkMode ? 'border-white/10' : 'border-slate-200'}`}>
             <svg className="w-5 h-5 text-slate-500 mr-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-            <input type="text" value={titleQuery} onChange={(event) => setTitleQuery(event.target.value)} placeholder="Job title or keyword" className={`w-full bg-transparent border-none focus:ring-0 text-sm py-2 outline-none ${isDarkMode ? 'text-white placeholder-slate-500' : 'text-slate-900 placeholder-slate-400'}`} />
+            <input type="text" value={titleQuery} onChange={(event) => setTitleQuery(event.target.value)} placeholder="Job title, skill, or company" className={`w-full bg-transparent border-none focus:ring-0 text-sm py-2 outline-none ${isDarkMode ? 'text-white placeholder-slate-500' : 'text-slate-900 placeholder-slate-400'}`} />
           </div>
           <div className="flex-1 flex items-center px-4 w-full">
             <svg className="w-5 h-5 text-slate-500 mr-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
@@ -1035,8 +1045,7 @@ export default function CandidateDashboard() {
               <div className="space-y-3">
                 {sortedJobs.map((job) => (
                   <JobListItem key={job.id} job={job} isSelected={job.id === selectedJobId}
-                    isApplied={Boolean((applicationIndex[job.id] && applicationIndex[job.id].status !== 'Withdrawn')
-                      || applications.some((item) => item.jobId === job.id && item.status !== 'Withdrawn'))}
+                    isApplied={Boolean(applicationForJob(job.id) && !['Withdrawn', 'Rejected'].includes(applicationForJob(job.id).status))}
                     isSaved={savedJobs.some((saved) => saved.job_posting_id === job.id)}
                     isSaving={savingJobIds.includes(job.id)}
                     logoUrl={companyLogos[job.recruiter_id] || null}
@@ -1111,7 +1120,7 @@ export default function CandidateDashboard() {
 
       {selectedJob && (
         <JobDetailsModal key={selectedJob.id} job={selectedJob} profile={profile} userId={user.id}
-          application={applications.find((item) => item.jobId === selectedJob.id) || applicationIndex[selectedJob.id] || null}
+          application={applicationForJob(selectedJob.id)}
           logoUrl={companyLogos[selectedJob.recruiter_id] || null}
           companyInfo={companyDetails[selectedJob.recruiter_id] || null} isDarkMode={isDarkMode}
           isSaved={savedJobs.some((saved) => saved.job_posting_id === selectedJob.id)}

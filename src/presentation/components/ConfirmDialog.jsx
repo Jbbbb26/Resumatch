@@ -13,6 +13,16 @@ export function ConfirmDialog({
   onCancel,
 }) {
   const cancelButtonRef = useRef(null);
+  const confirmationPending = useRef(false);
+  const confirm = async () => {
+    if (confirmationPending.current || isWorking) return;
+    confirmationPending.current = true;
+    try {
+      await onConfirm();
+    } finally {
+      confirmationPending.current = false;
+    }
+  };
 
   useEffect(() => {
     cancelButtonRef.current?.focus();
@@ -53,7 +63,7 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            onClick={onConfirm}
+            onClick={confirm}
             disabled={isWorking}
             className={`rounded-xl border px-4 py-2 text-sm font-bold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait disabled:opacity-60 ${tone === 'primary' ? 'border-[#ea6036] bg-[#ea6036] text-white hover:bg-[#d8552e] focus-visible:outline-[#ea6036]' : isDarkMode ? 'border-red-900/50 bg-red-900/20 text-red-300 hover:bg-red-900/30 focus-visible:outline-red-500' : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100 focus-visible:outline-red-500'}`}
           >

@@ -46,7 +46,7 @@ export function JobListingItem({
         <div className={`flex min-w-0 items-center gap-3 text-base font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
           <h3 className="min-w-0 truncate" title={job.title}>{job.title}</h3>
           <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold tracking-wide ${badgeClass}`}>
-            {isArchived ? 'ARCHIVED' : isOpen ? 'OPEN' : 'CLOSED'}
+            {job.publication_pending ? 'DRAFT' : isArchived ? 'ARCHIVED' : isOpen ? 'OPEN' : 'CLOSED'}
           </span>
         </div>
         <div className={`mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -57,7 +57,9 @@ export function JobListingItem({
           <span className="max-w-full truncate font-semibold" title={salary}>{salary}</span>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-3">
+      {job.publication_pending ? (
+        <button type="button" onClick={() => onEdit(job)} className={actionBtn}>Continue draft</button>
+      ) : <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
           role="switch"
@@ -104,7 +106,7 @@ export function JobListingItem({
             </button>
           )}
         </div>
-      </div>
+      </div>}
     </article>
   );
 }

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../../supabaseClient.js';
 import { apiFetch } from '../../data/services/apiClient';
 import { filterResumeSkills } from '../../data/skillFilters';
+import { resolveActiveResume } from '../../data/activeResume';
 import { profileValidation } from '../../data/profileValidation';
 import { cacheCandidateProfile, getCachedCandidateProfile, invalidateCachedCandidateProfile,
   isCandidateProfileCacheFresh, updateCachedCandidateProfile } from '../../data/candidateProfileCache';
@@ -32,6 +33,7 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
   // File Upload & Parsing States
   const [isUploading, setIsUploading] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
+  const uploadPending = useRef(false);
   const [pendingFile, setPendingFile] = useState(null);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -81,26 +83,21 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
       setProfileLoadError('');
       const revisionAtStart = localRevisionRef.current;
       try {
-        const [resumeResult, profileResult] = await Promise.all([
-          supabase.storage.from('resumes').list('', { search: user.id }),
-          supabase.from('candidate_profiles').select('resume_data, phone, location').eq('id', user.id).maybeSingle(),
-        ]);
+        const { data: saved, error: profileError } = await supabase.from('candidate_profiles')
+          .select('*').eq('id', user.id).maybeSingle();
+        if (profileError) throw profileError;
+        const { file: latestFile, error: resumeError } = await resolveActiveResume(supabase, user.id, saved);
         if (cancelled) return;
-        if (resumeResult.error) throw resumeResult.error;
-        if (profileResult.error) throw profileResult.error;
-
-        const latestFile = [...(resumeResult.data || [])]
-          .sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0))[0];
-        const saved = profileResult.data || {};
-        const parsed = saved.resume_data || {};
+        if (resumeError) throw resumeError;
+        const parsed = saved?.resume_data || {};
         const snapshot = {
           resumeData: latestFile ? {
           name: latestFile.name,
           size: ((latestFile.metadata?.size || 0) / (1024 * 1024)).toFixed(2) + ' MB',
           status: 'Uploaded successfully',
           } : null,
-          phone: saved.phone || '',
-          location: saved.location || '',
+          phone: saved?.phone || '',
+          location: saved?.location || '',
           originalResumeName: parsed.originalFileName || '',
           experiences: parsed.experience || [],
           skills: filterResumeSkills(parsed.skills),
@@ -164,103 +161,35 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
   };
 
   const confirmUpload = async () => {
-    setShowConfirmModal(false);
+    if (!pendingFile || uploadPending.current) return;
+    uploadPending.current = true;
     const file = pendingFile;
-    if (!file) return;
-    localRevisionRef.current += 1;
-
+    setShowConfirmModal(false);
     setIsUploading(true);
-    setResumeError('');
-
-    if (resumeData) {
-      setResumeData(prev => ({ ...prev, status: "Replacing..." }));
-    } else {
-      setResumeData({ name: file.name, size: (file.size / (1024 * 1024)).toFixed(2) + ' MB', status: "Uploading..." });
-    }
-
-    const fileName = `${user.id}-resume.pdf`;
-    
-    const { data, error: uploadError } = await supabase.storage
-      .from('resumes')
-      .upload(fileName, file, { upsert: true });
-
-    if (uploadError) {
-      console.error("Supabase Upload Error:", uploadError);
-      setResumeData(prev => ({ ...prev, status: "Upload failed" }));
-      setParseProblem({
-        code: 'UPLOAD_FAILED', retryable: false,
-        message: `Your resume couldn't be uploaded (${uploadError.message}).`,
-        nextStep: 'Check your connection, then choose your PDF again.',
-      });
-      setIsUploading(false);
-      setPendingFile(null);
-      return;
-    }
-
-    const uploadedResume = {
-      name: fileName,
-      size: (file.size / (1024 * 1024)).toFixed(2) + ' MB',
-      status: 'Resume updated successfully',
-    };
-    setResumeData(uploadedResume);
-    setOriginalResumeName(file.name);
-    updateCachedCandidateProfile(user.id, { resumeData: uploadedResume, originalResumeName: file.name });
-
-    // Keep the original filename for display when this profile is opened later.
-    const { data: profile, error: profileError } = await supabase.from('candidate_profiles')
-      .select('resume_data').eq('id', user.id).maybeSingle();
-    if (!profileError && profile) {
-      await supabase.from('candidate_profiles').update({
-        resume_data: { ...(profile.resume_data || {}), originalFileName: file.name },
-      }).eq('id', user.id);
-    }
-    
-    setIsUploading(false);
-    setPendingFile(null);
-    runParse(fileName, file.name);
-  };
-
-  // Ask the server to read the uploaded resume and fill in the profile.
-  const runParse = async (fileName, originalFileName = originalResumeName) => {
-    localRevisionRef.current += 1;
     setIsParsing(true);
     setParseProblem(null);
     setResumeError('');
+    localRevisionRef.current += 1;
     try {
-      const result = await apiFetch('/api/parse-resume', {
-        method: 'POST',
-        body: JSON.stringify({ userId: user.id, fileName, originalFileName })
+      const result = await apiFetch('/api/resume', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/pdf', 'X-Resume-Filename': encodeURIComponent(file.name) },
+        body: file,
       });
-      if (result?.success && result.data) {
-        const parsedExperience = result.data.experience || [];
-        const parsedSkills = filterResumeSkills(result.data.skills);
-        const parsedEducation = result.data.education || [];
-        const parsedPhone = typeof result.data.phone === 'string' ? result.data.phone.trim() : '';
-        const parsedLocation = typeof result.data.location === 'string' ? result.data.location.trim() : '';
-        setExperiences(parsedExperience);
-        setSkills(parsedSkills);
-        setEducation(parsedEducation);
-        if (parsedPhone) setPhone((current) => current.trim() || parsedPhone);
-        if (parsedLocation) setLocation((current) => current.trim() || parsedLocation);
-        setResumeData(prev => (prev ? { ...prev, status: 'Read successfully' } : prev));
-        const cachedProfile = getCachedCandidateProfile(user.id)?.profile;
-        const cachedResume = cachedProfile?.resumeData;
-        updateCachedCandidateProfile(user.id, {
-          experiences: parsedExperience, skills: parsedSkills, education: parsedEducation,
-          phone: parsedPhone || cachedProfile?.phone || '',
-          location: parsedLocation || cachedProfile?.location || '',
-          resumeData: cachedResume ? { ...cachedResume, status: 'Read successfully' } : null,
-        });
-      } else {
-        setParseProblem(toParseProblem(result));
-        setResumeData(prev => (prev ? { ...prev, status: "Uploaded, but couldn't be read" } : prev));
-        const cachedResume = getCachedCandidateProfile(user.id)?.profile.resumeData;
-        if (cachedResume) updateCachedCandidateProfile(user.id, { resumeData: { ...cachedResume, status: "Uploaded, but couldn't be read" } });
+      if (!result.success) {
+        setParseProblem({ ...toParseProblem(result), nextStep: 'Check the PDF or connection, then choose the file again.', retryable: false });
+        return;
       }
+      setPendingFile(null);
+      invalidateCachedCandidateProfile(user.id);
     } catch (error) {
-      setParseProblem(toParseProblem({ message: error?.message }));
+      setParseProblem(toParseProblem({ message: error.message }));
     } finally {
+      uploadPending.current = false;
+      editingRef.current = false;
+      setIsUploading(false);
       setIsParsing(false);
+      setReloadKey((key) => key + 1);
     }
   };
 
@@ -290,45 +219,30 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
     }
   };
 
-  // Delete Resume: removes the user's file(s) from storage and clears resume-derived
-  // fields in candidate_profiles. Profile links are kept.
+  // Clear the active resume while preserving the files already shared with applications.
   const confirmDeleteResume = async () => {
+    if (uploadPending.current) return;
+    uploadPending.current = true;
     localRevisionRef.current += 1;
     setIsDeleting(true);
     setResumeError('');
 
-    const { data: files, error: listError } = await supabase.storage.from('resumes').list('', { search: user.id });
-    if (listError) {
-      setResumeError(`Could not delete resume: ${listError.message}`);
-      setIsDeleting(false);
-      setShowDeleteModal(false);
-      return;
-    }
-    const names = (files || []).map((f) => f.name).filter((name) => name.startsWith(user.id));
-    if (names.length) {
-      const { error: removeError } = await supabase.storage.from('resumes').remove(names);
-      if (removeError) {
-        setResumeError(`Could not delete resume: ${removeError.message}`);
-        setIsDeleting(false);
-        setShowDeleteModal(false);
-        return;
-      }
-    }
-
-    const { error: updateError } = await supabase
+    const { data: cleared, error: updateError } = await supabase
       .from('candidate_profiles')
       .update({
-        resume_data: { experience: [], education: [], skills: [], links },
+        resume_data: { experience: [], education: [], skills: [], links, activeFile: null },
         skills: null,
         experience: null,
         resume_embedding: null,
         resume_status: null,
         last_synced: null,
       })
-      .eq('id', user.id);
-    if (updateError) {
-      setResumeError(`File removed, but profile could not be cleared: ${updateError.message}`);
-      invalidateCachedCandidateProfile(user.id);
+      .eq('id', user.id).select('id').maybeSingle();
+    uploadPending.current = false;
+    if (updateError || !cleared) {
+      setResumeError(updateError?.message || 'Could not remove the active resume.');
+      setIsDeleting(false);
+      return;
     } else {
       updateCachedCandidateProfile(user.id, { resumeData: null, originalResumeName: '', experiences: [], education: [], skills: [] });
     }
@@ -661,12 +575,6 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
                     </p>
                   )}
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {parseProblem.retryable && resumeData?.name && (
-                      <button type="button" onClick={() => runParse(resumeData.name)}
-                        className="rounded-lg bg-[#ea6036] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#d8552e]">
-                        Try again
-                      </button>
-                    )}
                     <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isUploading}
                       className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${isDarkMode ? 'border-white/15 text-slate-200 hover:bg-white/5' : 'border-amber-300 text-amber-900 hover:bg-white'}`}>
                       Upload a different PDF
@@ -961,7 +869,7 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
           <div className={`relative w-full max-w-sm p-6 rounded-2xl shadow-2xl z-10 animate-in zoom-in-95 duration-200 ${isDarkMode ? 'bg-[#0d1622] border border-[#1b2b3b]' : 'bg-white border border-slate-200'}`}>
             <h3 className={`text-lg font-bold mb-2 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Upload Resume?</h3>
             <p className={`text-sm mb-6 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-              Are you sure you want to upload <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>{pendingFile?.name}</span>? This will overwrite your current profile data.
+              Are you sure you want to upload <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>{pendingFile?.name}</span>? Your profile will update after the PDF is read successfully.
             </p>
             <div className="flex gap-3 justify-end">
               <button 
@@ -987,7 +895,7 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
           <div className={`relative w-full max-w-sm p-6 rounded-2xl shadow-2xl z-10 ${isDarkMode ? 'bg-[#0d1622] border border-[#1b2b3b]' : 'bg-white border border-slate-200'}`}>
             <h3 className={`text-lg font-bold mb-2 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Delete Resume?</h3>
             <p className={`text-sm mb-6 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-              This permanently removes <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>{originalResumeName || 'Resume.pdf'}</span> and clears the experience, education and skills extracted from it. Your job recommendations will be empty until you upload a new resume.
+              This removes <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>{originalResumeName || 'Resume.pdf'}</span> from your active profile and clears its extracted experience, education and skills. Applications that already used this PDF retain their reference. Your job recommendations will be empty until you upload a new resume.
             </p>
             <div className="flex gap-3 justify-end">
               <button

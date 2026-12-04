@@ -1,7 +1,13 @@
 import { buildShareMetadata, injectShareMetadata } from '../src/data/publicMetadata.js';
 
 export default async function handler(request, response) {
-  const origin = `https://${request.headers.host}`;
+  const publicHost = request.headers.host;
+  const assetHost = process.env.VERCEL_URL || publicHost;
+  if (![publicHost, assetHost].every((host) => /^[a-z0-9.-]+(?::\d+)?$/i.test(String(host || '')))) {
+    response.status(400).send('Invalid host'); return;
+  }
+  const origin = `https://${publicHost}`;
+  const assetOrigin = `https://${assetHost}`;
   const kind = request.query.kind;
   const id = request.query.id;
   if (!['job', 'company'].includes(kind) || !/^[0-9a-f-]{36}$/i.test(String(id || ''))) {
@@ -14,7 +20,7 @@ export default async function handler(request, response) {
   const canonicalUrl = `${origin}/${route}/${encodeURIComponent(id)}`;
   try {
     const [template, rpc] = await Promise.all([
-      fetch(`${origin}/index.html`),
+      fetch(`${assetOrigin}/index.html`),
       fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/rpc/get_public_${kind}`, {
         method: 'POST',
         headers: { apikey: anonKey, Authorization: `Bearer ${anonKey}`, 'Content-Type': 'application/json' },

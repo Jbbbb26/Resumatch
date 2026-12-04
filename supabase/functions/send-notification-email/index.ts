@@ -64,6 +64,17 @@ Deno.serve(async (req) => {
     if (preferencesError) throw preferencesError;
     if (notification.type === "new_message" && preferences?.message_emails === false) return json({ skipped: "message emails disabled" });
     if (notification.type !== "new_message" && preferences?.application_emails === false) return json({ skipped: "application emails disabled" });
+    // Keep in-app alerts for every message while avoiding an email for each
+    // message in a quick exchange (important on limited EmailJS plans).
+    if (notification.type === "new_message" && notification.application_id && notification.created_at) {
+      const since = new Date(new Date(notification.created_at).getTime() - 15 * 60_000).toISOString();
+      const { data: earlier, error: earlierError } = await supabase.from("notifications")
+        .select("id").eq("user_id", notification.user_id).eq("application_id", notification.application_id)
+        .eq("type", "new_message").lt("created_at", notification.created_at)
+        .gte("created_at", since).limit(1);
+      if (earlierError) throw earlierError;
+      if (earlier?.length) return json({ skipped: "recent message email already sent" });
+    }
 
     const { data: userData, error: userError } = await supabase.auth.admin.getUserById(notification.user_id);
     const email = userData?.user?.email;

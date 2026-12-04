@@ -5,6 +5,7 @@ export const JOB_STATUS_FILTERS = [
   { value: 'open', label: 'Active' },
   { value: 'closed', label: 'Closed' },
   { value: 'archived', label: 'Archived' },
+  { value: 'drafts', label: 'Drafts' },
   { value: 'all', label: 'All' },
 ];
 
@@ -81,7 +82,7 @@ export function useJobListings({ setDashboardJobs }) {
   const updateDashboardJob = useCallback((job) => {
     setDashboardJobs((current) => {
       const exists = current.some((item) => item.id === job.id);
-      if (job.is_archived) return current.filter((item) => item.id !== job.id);
+      if (job.is_archived || job.publication_pending) return current.filter((item) => item.id !== job.id);
       return exists
         ? current.map((item) => (item.id === job.id ? job : item))
         : [job, ...current];

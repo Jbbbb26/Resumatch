@@ -56,3 +56,15 @@ test('pipeline email escapes candidate-visible text', () => {
   assert.match(email.detailsHtml, /&lt;script&gt;/);
   assert.ok(!email.detailsHtml.includes('<script>'));
 });
+
+test('new message email is generic and links to the conversation', () => {
+  const email = buildNotificationEmail({
+    notification: { type: 'new_message', body: 'Private message body', application_id: 'app-1' },
+    application: { status: 'Interview', interview_at: '2026-12-10T09:00:00Z' },
+    jobTitle: 'Support Specialist', appUrl: 'https://resumatch.example',
+  });
+  assert.equal(email.actionUrl, 'https://resumatch.example/messages?application=app-1');
+  assert.match(email.subject, /new message/i);
+  assert.ok(!email.message.includes('Private message body'));
+  assert.ok(!email.detailsText.includes('When:'));
+});

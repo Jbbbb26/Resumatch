@@ -81,7 +81,7 @@ function CloseButton({ onClick, isDarkMode }) {
 }
 
 /* ------------------------------------------------------------------ Job form (create + edit) */
-function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubmit, isSubmitting, message, isDarkMode }) {
+function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubmit, isSubmitting, isDraft, message, isDarkMode }) {
   const isEdit = mode === 'edit';
   const [fieldErrors, setFieldErrors] = useState({});
   const attachmentState = useJobAttachments(jobId, recruiterId, isEdit || Boolean(jobId));
@@ -92,7 +92,7 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
   const inputBg = isDarkMode ? 'bg-[#0a121c] border-white/10 text-white focus:border-[#ea6036]' : 'bg-white border-slate-300 text-slate-900 focus:border-[#ea6036] focus:ring-1 focus:ring-[#ea6036]';
   const labelColor = isDarkMode ? 'text-slate-400' : 'text-slate-600';
   const requestClose = () => {
-    if (isSubmitting && !window.confirm('An upload is in progress. Close the form anyway? The job and any completed attachments will be kept.')) return;
+    if (isSubmitting || submitPending.current) return;
     onClose();
   };
   useEffect(() => {
@@ -102,13 +102,20 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isSubmitting, onClose]);
-  const handleSubmit = (event) => {
+  const submitPending = useRef(false);
+  const handleSubmit = async (event) => {
     event.preventDefault();
+    if (submitPending.current) return;
     const errors = validateJobFields(form);
     setFieldErrors(errors);
     if (Object.values(errors).some(Boolean)) return;
     if (attachmentState.isLoading || attachmentState.validationErrors.length) return;
-    onSubmit(event, attachmentState);
+    submitPending.current = true;
+    try {
+      await onSubmit(attachmentState);
+    } finally {
+      submitPending.current = false;
+    }
   };
   const downloadAttachment = async (attachment) => {
     const downloadWindow = window.open('about:blank', '_blank');
@@ -218,7 +225,7 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
         <footer className={`flex shrink-0 justify-end gap-3 border-t p-5 sm:px-8 ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
           <button type="button" onClick={requestClose} className={`rounded-xl border px-6 py-2.5 text-sm font-bold transition-colors ${isDarkMode ? 'border-white/10 text-slate-300 hover:bg-white/5' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>Cancel</button>
           <button type="submit" disabled={isSubmitting || attachmentState.isLoading} className="rounded-xl px-6 py-2.5 text-sm font-bold text-white bg-[#ea6036] hover:bg-[#d8552e] shadow-md transition-all disabled:cursor-not-allowed disabled:opacity-60">
-            {isSubmitting ? <span className="inline-flex items-center gap-2"><span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />{isEdit ? 'Saving...' : 'Publishing...'}</span> : (attachmentState.isLoading ? 'Loading attachments…' : (isEdit ? 'Save changes' : 'Publish listing'))}
+            {isSubmitting ? <span className="inline-flex items-center gap-2"><span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />{isEdit ? 'Saving...' : 'Publishing...'}</span> : (attachmentState.isLoading ? 'Loading attachments…' : (isDraft || !isEdit ? 'Publish listing' : 'Save changes'))}
           </button>
         </footer>
       </form>
@@ -288,13 +295,13 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
         console.error('Match analysis load error:', analysisError.message);
         return;
       }
-      setAnalysisByCandidate(Object.fromEntries((analyses || []).map((row) => [row.candidate_id, {
+      setAnalysisByCandidate((current) => ({ ...current, ...Object.fromEntries((analyses || []).map((row) => [row.candidate_id, {
         score: row.score,
         coverage: row.coverage,
         overallSimilarity: row.overall_similarity,
         requirements: row.requirements || [],
         computedAt: row.computed_at,
-      }])));
+      }])) }));
     };
     load();
     loadMoreRef.current = load;
@@ -478,7 +485,7 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
 }
 
 /* ------------------------------------------------------------------ Shared: save a job (create or edit) */
-const saveJob = async ({ mode, jobId, form }) => {
+const saveJob = async ({ mode, jobId, form, draftId }) => {
   const validationError = Object.values(validateJobFields(form)).find(Boolean);
   if (validationError) return { success: false, message: validationError };
   if (!form.title.trim()) return { success: false, message: 'Job title is required.' };
@@ -498,9 +505,30 @@ const saveJob = async ({ mode, jobId, form }) => {
   }
   return apiFetch(mode === 'edit' ? `/api/jobs/${jobId}` : '/api/post-job', {
     method: mode === 'edit' ? 'PUT' : 'POST',
-    body: JSON.stringify(form),
+    body: JSON.stringify({ ...form, draftId }),
   });
 };
+
+async function saveListingWithAttachments({ jobId, draftId, isDraft, form, attachmentState, onDraft }) {
+  let saved = await saveJob({ mode: jobId ? 'edit' : 'create', jobId, form, draftId });
+  if (!saved.success) return saved;
+  const id = saved.data.id;
+  if (isDraft) onDraft(id);
+  if (saved.reused) {
+    saved = await saveJob({ mode: 'edit', jobId: id, form });
+    if (!saved.success) return saved;
+  }
+
+  if (attachmentState.files.some((entry) => entry.status !== 'uploaded')) {
+    const uploaded = await attachmentState.uploadAttachments(id, attachmentState.files);
+    if (!uploaded.success) {
+      return { success: false, message: isDraft
+        ? 'Your draft is saved and unpublished. Retry the failed attachments or remove them from the selection.'
+        : 'Listing details were saved. Retry the failed attachments or remove them from the selection.' };
+    }
+  }
+  return isDraft ? apiFetch('/api/jobs/' + id + '/publish', { method: 'PATCH' }) : saved;
+}
 
 const applicantCountFor = (applicants, jobId) => applicants.filter((a) => a.job_id === jobId).length;
 const topMatchFor = (applicants, jobId) => {
@@ -572,35 +600,25 @@ function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
   ];
   const recentActivity = [...applicants].sort((a, b) => new Date(b.applied_at) - new Date(a.applied_at)).slice(0, 5);
 
-  const openCreate = () => { setForm(emptyJobForm); setMessage(null); setPendingJobId(null); setIsFormOpen(true); };
+  const draftId = useRef(null);
+  const openCreate = () => { draftId.current = crypto.randomUUID(); setForm(emptyJobForm); setMessage(null); setPendingJobId(null); setIsFormOpen(true); };
   const closeForm = () => { setIsFormOpen(false); };
 
-  const handleSubmit = async (_event, attachmentState) => {
+  const handleSubmit = async (attachmentState) => {
     setIsSubmitting(true);
     setMessage(null);
     try {
-      let targetJobId = pendingJobId;
-      if (!targetJobId) {
-        const result = await saveJob({ mode: 'create', form });
-        if (!result.success) {
-          setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
-          return false;
-        }
-        targetJobId = result.data.id;
-        setPendingJobId(targetJobId);
-        setJobs((current) => [result.data, ...current]);
+      const result = await saveListingWithAttachments({
+        jobId: pendingJobId, draftId: draftId.current, isDraft: true, form,
+        attachmentState, onDraft: setPendingJobId,
+      });
+      if (!result.success) {
+        setMessage({ type: 'error', text: result.message });
+        return;
       }
-
-      if (attachmentState.files.some((entry) => entry.status !== 'uploaded')) {
-        const uploadResult = await attachmentState.uploadAttachments(targetJobId, attachmentState.files);
-        if (!uploadResult.success) {
-          setMessage({ type: 'error', text: uploadResult.error || attachmentState.error || 'Some attachments failed to upload. Retry the failed files.' });
-          return false;
-        }
-      }
+      setJobs((current) => [result.data, ...current.filter((job) => job.id !== result.data.id)]);
       setIsFormOpen(false);
       setPendingJobId(null);
-      return true;
     } finally {
       setIsSubmitting(false);
     }
@@ -647,7 +665,7 @@ function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
       </div>
 
       {isFormOpen && (
-        <JobFormModal mode="create" form={form} setForm={setForm} jobId={pendingJobId} recruiterId={userId} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
+        <JobFormModal isDraft mode="create" form={form} setForm={setForm} jobId={pendingJobId} recruiterId={userId} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
       )}
     </section>
   );
@@ -693,48 +711,33 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
     setMessage(null);
     setEditingJob(job);
   };
+  const draftId = useRef(null);
   const openClone = (job) => {
     setForm({ ...fillFromJob(job), title: `${job.title} (copy)` });
     setMessage(null);
+    draftId.current = crypto.randomUUID();
     setPendingCloneId(null);
     setCloningJob(job);
   };
   const closeForm = () => { setEditingJob(null); setCloningJob(null); setPendingCloneId(null); };
 
-  const handleSubmit = async (_event, attachmentState) => {
+  const handleSubmit = async (attachmentState) => {
     setIsSubmitting(true);
     setMessage(null);
     try {
-      let targetJobId = editingJob?.id || pendingCloneId;
-      if (!targetJobId) {
-        const result = await saveJob({ mode: 'create', form });
-        if (!result.success) {
-          setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
-          return false;
-        }
-        targetJobId = result.data.id;
-        setPendingCloneId(targetJobId);
-        setJobs((current) => [result.data, ...current]);
-      } else if (editingJob) {
-        const result = await saveJob({ mode: 'edit', jobId: editingJob.id, form });
-        if (!result.success) {
-          setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
-          return false;
-        }
-        setJobs((current) => current.map((job) => (job.id === editingJob.id ? result.data : job)));
+      const result = await saveListingWithAttachments({
+        jobId: editingJob?.id || pendingCloneId,
+        draftId: editingJob ? undefined : draftId.current,
+        isDraft: !editingJob || editingJob.publication_pending,
+        form, attachmentState, onDraft: setPendingCloneId,
+      });
+      if (!result.success) {
+        setMessage({ type: 'error', text: result.message });
+        return;
       }
-
-      if (attachmentState.files.some((entry) => entry.status !== 'uploaded')) {
-        const uploadResult = await attachmentState.uploadAttachments(targetJobId, attachmentState.files);
-        if (!uploadResult.success) {
-          setMessage({ type: 'error', text: uploadResult.error || attachmentState.error || 'Some attachments failed to upload. Retry the failed files.' });
-          return false;
-        }
-      }
-
+      setJobs((current) => [result.data, ...current.filter((job) => job.id !== result.data.id)]);
       await reload();
       closeForm();
-      return true;
     } finally {
       setIsSubmitting(false);
     }
@@ -822,7 +825,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
       </div>
 
       {(editingJob || cloningJob) && (
-        <JobFormModal mode={editingJob ? 'edit' : 'create'} form={form} setForm={setForm} jobId={editingJob?.id || pendingCloneId} recruiterId={user.id} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
+        <JobFormModal isDraft={!editingJob || editingJob.publication_pending} mode={editingJob ? 'edit' : 'create'} form={form} setForm={setForm} jobId={editingJob?.id || pendingCloneId} recruiterId={user.id} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
       )}
       {jobToArchive && (
         <ConfirmDialog
@@ -928,7 +931,8 @@ export default function RecruiterDashboard() {
         toggleTheme={() => setIsDarkMode(!isDarkMode)}
         openProfile={() => setCompanyProfileOpen(true)}
         logout={handleLogout}
-        onNotificationSelect={() => setView('pipeline')}
+        onNotificationSelect={(notification) => notification?.type === 'new_message' && notification.application_id
+          ? navigate(`/messages?application=${notification.application_id}`) : setView('pipeline')}
         onHome={() => { setView('home'); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
       />
       <div className="flex max-w-[1400px] mx-auto">

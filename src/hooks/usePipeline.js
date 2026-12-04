@@ -6,7 +6,7 @@ import { isRejectionReason } from '../data/rejectionReasons';
 const APPLICATION_SELECT = `
   *,
   job_postings!inner(id, title, recruiter_id, is_archived, hiring_status),
-  candidate_profiles(*)
+  candidate_profiles(id, firstName, lastName, email, phone, resumeFileUrl)
 `;
 
 export function usePipeline(recruiterId, { showArchived = false } = {}) {
@@ -135,10 +135,11 @@ export function usePipeline(recruiterId, { showArchived = false } = {}) {
     const previous = applications.find((item) => item.id === id);
     if (!previous) return false;
     setApplications((items) => items.map((item) => item.id === id ? { ...item, ...fields } : item));
-    const { error: updateError } = await supabase.from('applications').update(fields).eq('id', id);
-    if (updateError) {
+    const { data: saved, error: updateError } = await supabase.from('applications')
+      .update(fields).eq('id', id).eq('status', previous.status).select('id').maybeSingle();
+    if (updateError || !saved) {
       setApplications((items) => items.map((item) => item.id === id ? previous : item));
-      setError(updateError.message || 'Unable to update the interview.');
+      setError(updateError?.message || 'The application changed. Refresh the pipeline and try again.');
       return false;
     }
     return true;
@@ -149,10 +150,11 @@ export function usePipeline(recruiterId, { showArchived = false } = {}) {
     const previous = applications.find((item) => item.id === id);
     if (!previous) return false;
     setApplications((items) => items.map((item) => item.id === id ? { ...item, notes } : item));
-    const { error: updateError } = await supabase.from('applications').update({ notes }).eq('id', id);
-    if (updateError) {
+    const { data: saved, error: updateError } = await supabase.from('applications')
+      .update({ notes }).eq('id', id).select('id').maybeSingle();
+    if (updateError || !saved) {
       setApplications((items) => items.map((item) => item.id === id ? previous : item));
-      setError(updateError.message || 'Unable to save candidate notes.');
+      setError(updateError?.message || 'Unable to save candidate notes. Refresh the pipeline and try again.');
       return false;
     }
     return true;

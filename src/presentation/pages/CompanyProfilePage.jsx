@@ -56,6 +56,8 @@ export default function CompanyProfilePage() {
   const [applicationCount, setApplicationCount] = useState(0);
   const [applications, setApplications] = useState([]);
   const [applicationsLoading, setApplicationsLoading] = useState(false);
+  const [applicationsLoadingMore, setApplicationsLoadingMore] = useState(false);
+  const [hasMoreApplications, setHasMoreApplications] = useState(false);
   const [applicationsError, setApplicationsError] = useState('');
 
   // The company page opens in a new tab, so fetch the session for TopHeader.
@@ -97,16 +99,18 @@ export default function CompanyProfilePage() {
     if (result.success) navigate('/login');
   };
 
-  const loadApplications = async () => {
+  const loadApplications = async (offset = 0) => {
     if (!headerUser?.id) return;
-    setApplicationsLoading(true);
+    if (offset) setApplicationsLoadingMore(true);
+    else setApplicationsLoading(true);
     setApplicationsError('');
     try {
-      const { data, error: applicationError } = await supabase
+      const { data, error: applicationError, count } = await supabase
         .from('applications')
-        .select('*, job_postings(id, title, recruiter_id)')
+        .select('id,job_id,status,applied_at,job_postings(id,title,recruiter_id)', { count: 'exact' })
         .eq('candidate_id', headerUser.id)
-        .order('applied_at', { ascending: false });
+        .order('applied_at', { ascending: false })
+        .range(offset, offset + 19);
       if (applicationError) throw applicationError;
       const recruiterIds = [...new Set((data || []).map((app) => app.job_postings?.recruiter_id).filter(Boolean))];
       const companyNames = {};
@@ -114,7 +118,7 @@ export default function CompanyProfilePage() {
         const employers = await fetchPublicEmployers(recruiterIds);
         employers.forEach((employer) => { companyNames[employer.id] = employer.companyName; });
       }
-      setApplications((data || []).map((app) => ({
+      const page = (data || []).map((app) => ({
         id: app.id,
         jobId: app.job_id,
         jobTitle: app.job_postings?.title || 'Position no longer available',
@@ -122,12 +126,15 @@ export default function CompanyProfilePage() {
         company: companyNames[app.job_postings?.recruiter_id] || '—',
         appliedAt: app.applied_at,
         status: app.status || 'Applied',
-      })));
-      setApplicationCount((data || []).length);
+      }));
+      setApplications((current) => offset ? [...current, ...page] : page);
+      setHasMoreApplications(offset + page.length < (count || 0));
+      setApplicationCount(count || 0);
     } catch (err) {
       setApplicationsError(err.message || 'Unable to load applications.');
     } finally {
       setApplicationsLoading(false);
+      setApplicationsLoadingMore(false);
     }
   };
 
@@ -218,6 +225,7 @@ export default function CompanyProfilePage() {
         } : undefined}
         applicationsCount={applicationCount}
         onNotificationSelect={(notification) => {
+          if (notification?.type === 'new_message' && notification.application_id) return navigate(`/messages?application=${notification.application_id}`);
           if (headerUser?.role === 'recruiter') return navigate('/recruiter-dashboard');
           navigate(notification?.application_id ? `/candidate-dashboard?application=${notification.application_id}` : '/candidate-dashboard');
         }}
@@ -398,6 +406,9 @@ export default function CompanyProfilePage() {
         <ApplicationsModal
           applications={applications}
           isLoading={applicationsLoading}
+          hasMore={hasMoreApplications}
+          isLoadingMore={applicationsLoadingMore}
+          onLoadMore={() => loadApplications(applications.length)}
           error={applicationsError}
           onClose={() => setApplicationsOpen(false)}
           isDarkMode={isDarkMode}

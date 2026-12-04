@@ -54,7 +54,7 @@ export function buildNotificationEmail({ notification, application, companyName,
 
   const status = application?.status;
   if (notification.type === 'status_changed' && status) details.push(['Application status', status]);
-  if (application && (notification.type === 'interview_updated' || status === 'Interview') && application.interview_at) {
+  if (application && (notification.type === 'interview_updated' || notification.type === 'status_changed' && status === 'Interview') && application.interview_at) {
     details.push(['When', formatWhen(application.interview_at, timeZone)]);
     if (application.interview_mode) details.push(['Format', application.interview_mode]);
     if (application.interview_location) {
