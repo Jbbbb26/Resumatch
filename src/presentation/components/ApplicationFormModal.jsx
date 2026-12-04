@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../../supabaseClient.js';
 import { buildApplicationSnapshot, getMissingInformation } from '../../data/applicationSnapshot';
 import { resolveActiveResume } from '../../data/activeResume';
+import { fetchMatchAnalyses } from '../../data/services/jobService';
+import { matchSnapshotFromAnalysis } from '../../data/applicationMatchSnapshot';
+import { MatchAnalysis } from './MatchAnalysis';
 
 function CheckIcon({ good }) {
   return good ? (
@@ -15,8 +18,9 @@ function CheckIcon({ good }) {
  * Quick Apply: read the candidate's latest saved profile and resume, then let them
  * explicitly confirm before sending the reviewed details to the application API.
  */
-export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, submitError, onSubmit, onClose, onEditProfile }) {
+export function ApplicationFormModal({ job, isDarkMode, isSubmitting, submitError, onSubmit, onClose, onEditProfile }) {
   const [snapshot, setSnapshot] = useState(null);
+  const [reviewAnalysis, setReviewAnalysis] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [localError, setLocalError] = useState('');
@@ -32,6 +36,7 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
     setLoadError('');
     setLocalError('');
     setConsent(false);
+    setReviewAnalysis(null);
     try {
       const { data: auth, error: authError } = await supabase.auth.getUser();
       if (authError) throw authError;
@@ -44,17 +49,26 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
         .eq('id', authUser.id)
         .maybeSingle();
       if (profileError) throw profileError;
+      if (!freshProfile) throw new Error('Your saved candidate profile is unavailable.');
 
       const { file: resumeFile, error: storageError } = await resolveActiveResume(supabase, authUser.id, freshProfile);
       if (storageError) throw new Error('Could not check the uploaded resume. Try again.');
-      setSnapshot(buildApplicationSnapshot(freshProfile || profile || {}, authUser, resumeFile));
+      const currentSnapshot = buildApplicationSnapshot(freshProfile, authUser, resumeFile);
+      setSnapshot(currentSnapshot);
+      if (getMissingInformation(currentSnapshot).length === 0) {
+        const { analyses, error: analysisError } = await fetchMatchAnalyses([job.id]);
+        if (analysisError || !matchSnapshotFromAnalysis(analyses[job.id])) {
+          throw new Error(analysisError || 'Could not load your match analysis. Try again.');
+        }
+        setReviewAnalysis(analyses[job.id]);
+      }
     } catch (error) {
       setLoadError(error?.message || 'Could not retrieve your saved candidate information.');
       setSnapshot(null);
     } finally {
       setIsLoading(false);
     }
-  }, [profile]);
+  }, [job.id]);
 
   useEffect(() => { loadApplicant(); }, [loadApplicant]);
 
@@ -78,7 +92,7 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
   }, [requestClose]);
 
   const missing = useMemo(() => snapshot ? getMissingInformation(snapshot) : [], [snapshot]);
-  const ready = Boolean(snapshot && !isLoading && !loadError && missing.length === 0);
+  const ready = Boolean(snapshot && reviewAnalysis && !isLoading && !loadError && missing.length === 0);
   const details = [
     { label: 'Personal information', complete: !!snapshot && !missing.some((item) => ['Full name', 'Valid email', 'Valid phone number', 'Location', 'Valid portfolio URL'].includes(item)),
       detail: snapshot ? `${snapshot.fullName || 'Name missing'} · ${snapshot.email || 'Email missing'}` : 'Not loaded' },
@@ -95,7 +109,7 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
     pendingRef.current = true;
     setLocalError('');
     try {
-      const result = await onSubmit(snapshot, consent);
+      const result = await onSubmit(snapshot, consent, matchSnapshotFromAnalysis(reviewAnalysis));
       if (result?.success === false) setLocalError(result.error || 'Application could not be submitted.');
     } catch (error) {
       setLocalError(error?.message || 'Application could not be submitted.');
@@ -163,6 +177,16 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
                   {snapshot.education?.length > 0 && <p><span className="font-bold">Education:</span> {snapshot.education.map((item) => [item.degreeLevel, item.fieldOfStudy, item.school].filter(Boolean).join(' · ')).join('; ')}</p>}
                   <p className="mt-2">Your saved profile details, education, skills, and resume reference will be included in the application. The PDF shared with this application is preserved when you update your profile.</p>
                 </div>
+              )}
+
+              {reviewAnalysis && (
+                <MatchAnalysis
+                  job={{ id: `quick-apply-${job.id}`, matchAnalysis: reviewAnalysis }}
+                  candidateSkills={snapshot.skills}
+                  isDarkMode={isDarkMode}
+                  title={`Why ${reviewAnalysis.score}%?`}
+                  className={`rounded-xl border p-4 ${card}`}
+                />
               )}
 
               {missing.length > 0 && (

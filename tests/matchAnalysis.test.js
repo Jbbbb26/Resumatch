@@ -1,10 +1,69 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analyzeJobsForCandidate, jobEmbeddingText, scoreAnalysis } from '../matchAnalysis.js';
+import { analyzeJobsForCandidate, jobEmbeddingText, jobItems, resumeItems, scoreAnalysis } from '../matchAnalysis.js';
+import { explainMatchScore } from '../src/data/matchExplanation.js';
+import { scoreAnalysis as legacyScoreAnalysis } from '../src/data/services/matchAnalysis.js';
 
 const vectorAt = (similarity) => [similarity, Math.sqrt(1 - similarity ** 2)];
 const requirement = (text) => ({ text, source: 'requirement', weight: 1, vector: [1, 0] });
 const evidence = (text, type, similarity) => ({ text, type, vector: vectorAt(similarity) });
+
+test('BRD 85/15 example: full coverage and 60% whole-vector similarity score 94', () => {
+  assert.equal(legacyScoreAnalysis, scoreAnalysis);
+  const result = scoreAnalysis({
+    requirements: [requirement('Use React to build web applications.')],
+    evidence: [evidence('Use React to build web applications.', 'skill', 1)],
+    overallSimilarity: 0.6,
+  });
+  assert.equal(result.coverage, 1);
+  assert.equal(result.overallSimilarity, 0.6);
+  assert.equal(result.score, 94);
+  const explanation = explainMatchScore(result);
+  assert.equal(explanation.coveragePoints, 85);
+  assert.equal(explanation.overallPoints, 9);
+  assert.equal(explanation.score, 94);
+});
+
+test('a job with no requirement lines earns only the 15% overall component', () => {
+  const result = scoreAnalysis({ requirements: [], evidence: [evidence('React', 'skill', 1)], overallSimilarity: 0.6 });
+  assert.equal(result.coverage, 0);
+  assert.equal(result.score, 9);
+});
+
+test('short skill bullets are included while generic headings are ignored', () => {
+  const items = jobItems({ requirements: 'Required skills\nReact\nSQL\nNice-to-haves', description: '' });
+  assert.deepEqual(items.map((item) => item.text), ['React', 'SQL']);
+});
+
+test('a related vector cannot claim an absent named skill', () => {
+  const result = scoreAnalysis({ requirements: [{ ...requirement('React'), source: 'required_skill' }],
+    evidence: [evidence('JavaScript', 'skill', 0.9)], overallSimilarity: 0.8 });
+  assert.equal(result.requirements[0].status, 'missing');
+  assert.equal(result.requirements[0].credit, 0);
+  assert.equal(result.score, 12);
+  const supported = scoreAnalysis({ requirements: [{ ...requirement('Node.js'), source: 'required_skill' }],
+    evidence: [evidence('Built NodeJS services.', 'experience', 0.7)], overallSimilarity: 0.8 });
+  assert.equal(supported.requirements[0].status, 'met');
+  assert.equal(supported.requirements[0].credit, 1);
+  const cpp = scoreAnalysis({ requirements: [{ ...requirement('C++'), source: 'required_skill' }],
+    evidence: [evidence('C++', 'skill', 1)], overallSimilarity: 0.8 });
+  assert.equal(cpp.requirements[0].status, 'met');
+});
+
+test('match evidence follows edited resume data when legacy columns are stale', () => {
+  const items = resumeItems({
+    experience: [{ title: 'Old role', responsibilities: ['Old duty'] }],
+    education: [{ degree: 'Old degree' }],
+    skills: ['Old skill'],
+    resume_data: {
+      experience: [{ title: 'New role', responsibilities: ['New duty'] }],
+      education: [],
+      skills: ['React'],
+    },
+  });
+  assert.ok(items.some((item) => item.text.includes('New duty')));
+  assert.ok(!items.some((item) => ['Old duty', 'Old degree', 'Old skill'].some((old) => item.text.includes(old))));
+});
 
 test('recognizes a named degree even when embedding similarity is low', () => {
   const result = scoreAnalysis({

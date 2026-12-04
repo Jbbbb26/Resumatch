@@ -14,8 +14,10 @@ export function validateWorkDate(value, label) {
   return workDateParts(value) ? '' : `${label} must be a valid year (YYYY) or year and month (YYYY-MM).`;
 }
 
-export function profileValidation(phone, location, links, experiences, education, skills) {
+export function profileValidation(phone, location, links, experiences, education, skills, headline = '', summary = '') {
   const errors = {
+    headline: validateOptionalText(headline, 'Headline', 150),
+    summary: validateOptionalText(summary, 'Professional summary', 1000),
     phone: validatePhone(phone, false),
     location: validateLocation(location, 'Location', false),
     ...Object.fromEntries(['portfolio', 'linkedin', 'facebook', 'github'].map((key) =>

@@ -217,12 +217,14 @@ useEffect(() => {
                   minLength={8}
                   maxLength={72}
                   required
-                  className="w-full border border-slate-200 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400 pr-10"
+                  className="password-input w-full border border-slate-200 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400 pr-10"
                 />
 
                 <button 
                   type="button" 
                   onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
                   className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors"
                 >
                   {showPassword ? (
@@ -248,7 +250,7 @@ useEffect(() => {
               <label className="text-sm font-semibold text-slate-800" htmlFor="signup-confirm-password">Confirm password</label>
               <input id="signup-confirm-password" type={showPassword ? 'text' : 'password'} value={confirmPassword}
                 onChange={(event) => { setConfirmPassword(event.target.value); setFieldErrors((current) => ({ ...current, confirmPassword: '' })); }} required autoComplete="new-password"
-                className="w-full rounded-lg border border-slate-200 px-4 py-3 text-sm focus:border-indigo-500 focus:outline-none" />
+                className="password-input w-full rounded-lg border border-slate-200 px-4 py-3 text-sm focus:border-indigo-500 focus:outline-none" />
               {fieldErrors.confirmPassword && <p role="alert" className="text-xs text-red-600">{fieldErrors.confirmPassword}</p>}
             </div>
 

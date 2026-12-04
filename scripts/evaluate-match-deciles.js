@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { configuredGeminiKeys, createGeminiFailover } from '../geminiFailover.js';
-import { EMBEDDING_MODEL, cosine, jobItems, resumeItems, scoreAnalysis } from '../src/data/services/matchAnalysis.js';
-import { interpretReply, RESUME_PARSE_MODEL, RESUME_PARSE_PROMPT } from '../resumeParser.js';
+import { EMBEDDING_MODEL, cosine, jobEmbeddingText, jobItems, resumeItems, scoreAnalysis } from '../matchAnalysis.js';
+import { generateResumeContent, inspectPdf, interpretReply, RESUME_PARSE_PROMPT } from '../resumeParser.js';
+import { resumeEmbeddingText } from '../embeddingText.js';
 import { explainMatchScore } from '../src/data/matchExplanation.js';
 
 dotenv.config({ quiet: true });
@@ -34,7 +35,7 @@ async function embed(text) {
   return vectors.get(text);
 }
 
-const jobText = `Job Title: ${job.title}. Work Type: ${job.work_type}, ${job.employment_type}. Description: ${job.description}. Requirements: ${job.requirements}`;
+const jobText = jobEmbeddingText(job);
 console.log(usePdfs ? 'Parsing 11 synthetic PDFs and embedding their extracted resumes...' : 'Embedding synthetic job and resume text with the production model...');
 const jobVector = await embed(jobText);
 for (const skill of [...skills, 'Nursing']) await embed(skill);
@@ -49,12 +50,11 @@ for (let count = 0; count <= skills.length; count += 1) {
     console.log(`Parsing ${count * 10}% PDF...`);
     const pdfPath = fileURLToPath(new URL(`../output/pdf/decile-tests/match-${String(count * 10).padStart(3, '0')}.pdf`, import.meta.url));
     const pdf = await readFile(pdfPath);
+    inspectPdf(pdf);
     let response;
     try {
-      response = await ai.models.generateContent({
-        model: RESUME_PARSE_MODEL,
-        contents: [{ inlineData: { data: pdf.toString('base64'), mimeType: 'application/pdf' } }, RESUME_PARSE_PROMPT],
-      });
+      response = await generateResumeContent(ai,
+        [{ inlineData: { data: pdf.toString('base64'), mimeType: 'application/pdf' } }, RESUME_PARSE_PROMPT]);
     } catch (error) {
       throw new Error(`Could not parse the ${count * 10}% PDF (Gemini HTTP ${error?.status || 'network'}): ${error?.message || error}`);
     }
@@ -69,17 +69,18 @@ for (let count = 0; count <= skills.length; count += 1) {
   const items = resumeItems(profile);
   for (const item of items) await embed(item.text);
   const evidence = items.map((item) => ({ ...item, vector: vectors.get(item.text) }));
-  const resumeText = `Skills: ${profile.skills.join(', ')}. Experience: ${JSON.stringify(profile.experience)}`;
+  const resumeText = resumeEmbeddingText(profile);
   const overallSimilarity = cosine(await embed(resumeText), jobVector);
   const analysis = scoreAnalysis({ requirements, evidence, overallSimilarity });
   const explanation = explainMatchScore(analysis);
   const coveragePercent = count * 10;
+  const scoreFloor = Math.round(0.85 * coveragePercent);
   const scoreCeiling = Math.round(0.85 * coveragePercent + 15 + 1e-9);
 
   if (analysis.coverage !== count / skills.length) problems.push(`${coveragePercent}% case: coverage was ${analysis.coverage}`);
   if (analysis.requirements.filter((row) => row.status === 'met').length !== count) problems.push(`${coveragePercent}% case: wrong covered count`);
   if (analysis.requirements.filter((row) => row.status === 'missing').length !== skills.length - count) problems.push(`${coveragePercent}% case: wrong missing count`);
-  if (analysis.score < coveragePercent || analysis.score > scoreCeiling) problems.push(`${coveragePercent}% case: score ${analysis.score}% is outside ${coveragePercent}-${scoreCeiling}%`);
+  if (analysis.score < scoreFloor || analysis.score > scoreCeiling) problems.push(`${coveragePercent}% case: score ${analysis.score}% is outside ${scoreFloor}-${scoreCeiling}%`);
   if (count !== skills.length && analysis.score === 100) problems.push(`${coveragePercent}% case: unsupported 100% score`);
   if (Math.abs(explanation.total - analysis.score) >= 0.51) problems.push(`${coveragePercent}% case: explanation disagrees with score`);
   results.push({ coverage: `${coveragePercent}%`, parsedSkills: parsedTargetCount, score: `${analysis.score}%`, overallSimilarity: overallSimilarity?.toFixed(3) ?? 'none', overallCredit: `${Math.round(explanation.rawOverallCredit * 100)}%` });

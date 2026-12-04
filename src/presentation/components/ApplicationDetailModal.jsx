@@ -25,7 +25,7 @@ function calendarLink({ title, start, details, location }) {
  * application history.
  */
 // onChanged(): called after the candidate withdraws, so the page can refresh its lists.
-export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onChanged }) {
+export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onChanged, onViewJob }) {
   const [application, setApplication] = useState(null);
   const [companyName, setCompanyName] = useState('');
   const [isLoading, setIsLoading] = useState(true);
@@ -33,6 +33,8 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
   const [confirmingWithdraw, setConfirmingWithdraw] = useState(false);
   const [isWithdrawing, setIsWithdrawing] = useState(false);
   const [withdrawError, setWithdrawError] = useState('');
+  const [isOpeningJob, setIsOpeningJob] = useState(false);
+  const [jobOpenError, setJobOpenError] = useState('');
   const closeRef = useRef(null);
 
   useEffect(() => {
@@ -104,6 +106,20 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
     ? new Date(new Date(application.status_updated_at || application.applied_at).getTime() + REAPPLY_COOLDOWN_DAYS * 86400000)
     : null;
   const interviewPast = application?.interview_at && new Date(application.interview_at) < new Date();
+
+  const openJob = async () => {
+    if (!job?.id || isOpeningJob) return;
+    setJobOpenError('');
+    setIsOpeningJob(true);
+    try {
+      const opened = await onViewJob(job.id);
+      if (!opened) setJobOpenError('Could not open this job posting. Please try again.');
+    } catch (openError) {
+      setJobOpenError(openError?.message || 'Could not open this job posting. Please try again.');
+    } finally {
+      setIsOpeningJob(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="presentation">
@@ -229,16 +245,18 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h8M8 14h5m-9 6l3.2-2.4A2 2 0 018.4 17H19a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v14z" /></svg>
                     Message recruiter
                   </Link>
-                  {job?.id && (
-                    <Link to={`/candidate-dashboard/jobs/${job.id}`} target="_blank" rel="noopener noreferrer" className={`inline-flex min-h-11 items-center justify-center rounded-xl border px-3 text-center text-sm font-bold ${isDarkMode ? 'border-white/10 text-slate-200 hover:bg-white/5' : 'border-slate-200 text-[#ea6036] hover:bg-orange-50'}`}>
-                      View job posting
-                    </Link>
+                  {job?.id && onViewJob && (
+                    <button type="button" onClick={openJob} disabled={isOpeningJob}
+                      className={`inline-flex min-h-11 items-center justify-center rounded-xl border px-3 text-center text-sm font-bold disabled:opacity-60 ${isDarkMode ? 'border-white/10 text-slate-200 hover:bg-white/5' : 'border-slate-200 text-[#ea6036] hover:bg-orange-50'}`}>
+                      {isOpeningJob ? 'Opening…' : 'View job posting'}
+                    </button>
                   )}
                   {canWithdraw && <button type="button" onClick={() => { setConfirmingWithdraw(true); setWithdrawError(''); }}
                     className={`inline-flex min-h-11 items-center justify-center rounded-xl border px-3 text-center text-sm font-bold ${isDarkMode ? 'border-red-900/60 text-red-300 hover:bg-red-950/30' : 'border-red-200 text-red-600 hover:bg-red-50'}`}>
                     Withdraw application
                   </button>}
                 </div>
+                {jobOpenError && <p role="alert" className="mt-2 text-sm text-red-500">{jobOpenError}</p>}
                 {canWithdraw && confirmingWithdraw && (
                   <div role="alertdialog" aria-labelledby="withdraw-confirm-title" className={`mt-4 rounded-xl border p-4 ${isDarkMode ? 'border-red-900/60 bg-red-950/20' : 'border-red-200 bg-red-50'}`}>
                     <p id="withdraw-confirm-title" className={`text-sm font-bold ${isDarkMode ? 'text-red-200' : 'text-red-700'}`}>Withdraw your application for {title}?</p>

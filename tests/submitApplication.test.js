@@ -18,6 +18,19 @@ const profile = {
 };
 const snapshot = buildApplicationSnapshot(profile, user, { name: resumePath });
 
+test('application snapshot keeps all saved skills, work history, and profile details', () => {
+  const skills = Array.from({ length: 23 }, (_, index) => `Skill ${index + 1}`);
+  const details = buildApplicationSnapshot({
+    ...profile,
+    resume_data: { ...profile.resume_data, headline: 'Support lead',
+      links: { linkedin: 'https://example.com/candidate' }, skills },
+  }, user, { name: resumePath });
+  assert.deepEqual(details.skills, skills);
+  assert.equal(details.headline, 'Support lead');
+  assert.equal(details.links.linkedin, 'https://example.com/candidate');
+  assert.deepEqual(details.experience, profile.resume_data.experience);
+});
+
 function response() {
   return {
     code: 200,
@@ -61,13 +74,46 @@ test('reviewed Quick Apply calculates its own score and submits the immutable re
     storage: { from: () => ({}) },
     async rpc(name, args) { submitted = { name, args }; return { data: { id: 'application-1' } }; },
   };
-  const handler = createSubmitApplicationHandler({ supabase, analyze: async () => ({ [jobId]: { score: 82 } }) });
+  const breakdown = {
+    score: 82, coverage: 0.8, overallSimilarity: 0.67,
+    requirements: [{ text: 'Customer support', status: 'met', credit: 1 }],
+    computedAt: '2026-12-04T10:00:00.000Z',
+  };
+  const handler = createSubmitApplicationHandler({ supabase, analyze: async () => ({ [jobId]: breakdown }) });
   const res = response();
-  await handler({ body: { jobId, applicantDetails: snapshot, consent: true }, user }, res);
+  await handler({ body: { jobId, applicantDetails: snapshot, consent: true, reviewedAnalysis: breakdown }, user }, res);
   assert.equal(res.code, 200);
   assert.equal(res.body.success, true);
   assert.equal(submitted.name, 'submit_reviewed_application');
   assert.equal(submitted.args.p_match_score, 82);
   assert.equal(submitted.args.p_applicant_details.resumeFilePath, resumePath);
   assert.equal(submitted.args.p_applicant_details.shareConsent, true);
+  assert.deepEqual(submitted.args.p_applicant_details.matchAnalysis, breakdown);
+});
+
+test('reviewed Quick Apply rejects a changed analysis before writing an application', async () => {
+  let submitted = false;
+  const supabase = {
+    from(table) {
+      if (table === 'candidate_profiles') {
+        return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: profile }) }) }) };
+      }
+      if (table === 'job_postings') {
+        const query = { eq: () => query, maybeSingle: async () => ({ data: { id: jobId } }) };
+        return { select: () => query };
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    },
+    storage: { from: () => ({}) },
+    async rpc() { submitted = true; return { data: {} }; },
+  };
+  const handler = createSubmitApplicationHandler({ supabase, analyze: async () => ({
+    [jobId]: { score: 10, requirements: [{ text: 'Zendesk', status: 'missing' }] },
+  }) });
+  const res = response();
+  await handler({ body: { jobId, applicantDetails: snapshot, consent: true,
+    reviewedAnalysis: { score: 96, requirements: [{ text: 'Zendesk', status: 'met' }] } }, user }, res);
+  assert.equal(res.code, 409);
+  assert.match(res.body.message, /match analysis changed/i);
+  assert.equal(submitted, false);
 });

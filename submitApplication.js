@@ -4,12 +4,13 @@ import { buildApplicationSnapshot, getMissingInformation } from './src/data/appl
 import { resolveActiveResume, resumeVersionPrefix } from './src/data/activeResume.js';
 import { inspectPdf } from './resumeParser.js';
 import { analyzeJobsForCandidate } from './matchAnalysis.js';
+import { matchSnapshotFromAnalysis } from './src/data/applicationMatchSnapshot.js';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
 export function createSubmitApplicationHandler({ supabase, ai, analyze = analyzeJobsForCandidate }) {
   return async (req, res) => {
-    const { jobId, applicantDetails, consent } = req.body || {};
+    const { jobId, applicantDetails, consent, reviewedAnalysis } = req.body || {};
     const fail = (status, message) => res.status(status).json({ success: false, message });
     if (typeof jobId !== 'string' || !uuid.test(jobId) || consent !== true) {
       return fail(400, 'Choose a position and confirm that you agree to share your application details.');
@@ -37,8 +38,13 @@ export function createSubmitApplicationHandler({ supabase, ai, analyze = analyze
       if (!job) return fail(409, 'This position is no longer accepting applications.');
 
       const analysis = await analyze({ supabase, ai, candidateId, jobIds: [jobId] });
-      const score = analysis[jobId]?.score;
+      const matchAnalysis = analysis[jobId];
+      const score = matchAnalysis?.score;
       if (!Number.isFinite(score)) return fail(422, 'Upload a readable PDF resume before applying.');
+      const matchSnapshot = matchSnapshotFromAnalysis(matchAnalysis);
+      if (!matchSnapshot || !isDeepStrictEqual(JSON.parse(JSON.stringify(matchSnapshot)), reviewedAnalysis)) {
+        return fail(409, 'Your match analysis changed. Close and reopen Quick Apply to review it again.');
+      }
 
       const bucket = supabase.storage.from('resumes');
       const prefix = resumeVersionPrefix(candidateId);
@@ -61,7 +67,14 @@ export function createSubmitApplicationHandler({ supabase, ai, analyze = analyze
         p_candidate_id: candidateId,
         p_job_id: jobId,
         p_match_score: score,
-        p_applicant_details: { ...snapshot, resumeFilePath: snapshotPath, shareConsent: true },
+        p_applicant_details: {
+          ...snapshot,
+          resumeFilePath: snapshotPath,
+          shareConsent: true,
+          // The shared match cache changes when the candidate replaces a resume.
+          // Keep the explanation beside this application's immutable score.
+          matchAnalysis: matchSnapshot,
+        },
       });
       if (submitError) {
         if (submitError.code === 'P0001') {

@@ -6,7 +6,7 @@ export function useApplyToJob({ job, userId, onSuccess }) {
   const [error, setError] = useState('');
 
   const pending = useRef(false);
-  const apply = useCallback(async (applicantDetails, consent) => {
+  const apply = useCallback(async (applicantDetails, consent, reviewedAnalysis) => {
     if (pending.current) return { success: false, error: 'An application is already being submitted.' };
     if (!job || !userId) return { success: false, error: 'Please sign in as a candidate to apply.' };
     if (job.is_archived || (job.hiring_status || 'open') !== 'open') {
@@ -21,7 +21,7 @@ export function useApplyToJob({ job, userId, onSuccess }) {
     try {
       const result = await apiFetch('/api/applications', {
         method: 'POST',
-        body: JSON.stringify({ jobId: job.id, applicantDetails, consent }),
+        body: JSON.stringify({ jobId: job.id, applicantDetails, consent, reviewedAnalysis }),
       });
       if (!result.success) throw new Error(result.message);
       const data = result.data;

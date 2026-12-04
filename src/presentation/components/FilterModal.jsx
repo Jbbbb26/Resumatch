@@ -57,7 +57,8 @@ export function jobMatchesFilters(job, filters) {
     if (job.match === null || job.match === undefined || Number(job.match) < Number(filters.minMatch)) return false;
   }
 
-  if (filters.hideUnmetRequirements && job.matchAnalysis) {
+  if (filters.hideUnmetRequirements) {
+    if (!job.matchAnalysis) return false;
     const unmet = (job.matchAnalysis.requirements || [])
       .some((row) => row.source === 'requirement' && row.status === 'missing');
     if (unmet) return false;
@@ -216,7 +217,7 @@ export const FilterModal = ({ onClose, isDarkMode = true, value = DEFAULT_JOB_FI
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <p className={`text-xs font-semibold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Hide jobs with unmet requirements</p>
-                    <p className={`text-[11px] mt-0.5 leading-snug ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Hides jobs where the AI found no evidence on your resume for at least one listed requirement</p>
+                    <p className={`text-[11px] mt-0.5 leading-snug ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Hides jobs with a missing listed requirement or no current match analysis</p>
                   </div>
                   <button
                     type="button"

@@ -14,7 +14,7 @@ export function JobDescription({ text, isDarkMode, label = 'Description', collap
   } : undefined;
 
   return (
-    <div>
+    <div className="min-w-0 max-w-full">
       {label && <h4 className={`mb-2 text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{label}</h4>}
       {isHtml ? (
         <div className={contentClass} style={collapseStyle} dangerouslySetInnerHTML={{

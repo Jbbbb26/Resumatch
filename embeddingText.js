@@ -10,6 +10,6 @@ export function normalizeForEmbedding(value) {
     .toLowerCase();
 }
 
-export function resumeEmbeddingText({ skills = [], experience = [] } = {}) {
-  return normalizeForEmbedding(`Skills: ${skills.join(', ')}. Experience: ${JSON.stringify(experience)}`);
+export function resumeEmbeddingText({ headline = '', summary = '', skills = [], experience = [], education = [] } = {}) {
+  return normalizeForEmbedding(`Headline: ${headline}. Summary: ${summary}. Skills: ${skills.join(', ')}. Experience: ${JSON.stringify(experience)}. Education: ${JSON.stringify(education)}`);
 }

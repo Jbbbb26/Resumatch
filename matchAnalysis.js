@@ -3,7 +3,8 @@
 // 1. The job posting is split into individual requirement / responsibility lines.
 // 2. The candidate's resume is split into evidence items (skills, duties, education, summary).
 // 3. Every line and item is embedded with the same Gemini model used for job/resume vectors.
-// 4. Each requirement is matched to its closest resume item by cosine similarity.
+// 4. Prose requirements use their closest resume evidence by cosine similarity;
+//    short named skills need literal evidence before they count as covered.
 // 5. The score is the weighted requirement coverage plus a small share of the
 //    overall resume-to-job similarity from the stored embeddings.
 //
@@ -14,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { normalizeForEmbedding } from './embeddingText.js';
 
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
-const ANALYSIS_VERSION = 4;
+const ANALYSIS_VERSION = 7;
 const EMBED_CONCURRENCY = 6; // parallel Gemini requests
 
 // Similarity calibration for short text pairs. These are not domain rules: they
@@ -29,9 +30,6 @@ export const MATCH_SETTINGS = Object.freeze({
   ceiling: num('MATCH_SIM_CEILING', 0.85), // at or above: full credit
   metAt: num('MATCH_SIM_MET', 0.8),
   partialAt: num('MATCH_SIM_PARTIAL', 0.73),
-  // Whole-document similarity calibration (same as the original client scoring).
-  overallFloor: num('MATCH_OVERALL_FLOOR', 0.764),
-  overallCeiling: num('MATCH_OVERALL_CEILING', 0.9),
   coverageWeight: 0.85,
   overallWeight: 0.15,
   requirementWeight: 1,
@@ -58,10 +56,10 @@ export function plainText(value) {
 
 // The recruiter editor stores HTML. Embed the visible words so its tags and
 // &nbsp; entities do not change the job vector when the wording is unchanged.
-export function jobEmbeddingText({ title, work_type, employment_type, description, requirements }) {
+export function jobEmbeddingText({ title, work_type, employment_type, description, requirements, required_skills = [], preferred_skills = [] }) {
   const visible = (value) => plainText(value).split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
-  return normalizeForEmbedding(`Job Title: ${title}. Work Type: ${work_type}, ${employment_type}. Description: ${visible(description)}. Requirements: ${visible(requirements)}`);
+  return normalizeForEmbedding(`Job Title: ${title}. Work Type: ${work_type}, ${employment_type}. Description: ${visible(description)}. Requirements: ${visible(requirements)}. Required skills: ${required_skills.join(', ')}. Preferred skills: ${preferred_skills.join(', ')}`);
 }
 
 const wordCount = (text) => text.split(/\s+/).filter(Boolean).length;
@@ -70,32 +68,39 @@ const wordCount = (text) => text.split(/\s+/).filter(Boolean).length;
 const isHeading = (line) => wordCount(line) <= 5 && !/[.!?]$/.test(line)
   && line.split(/\s+/).every((word) => /^[A-Z&/]/.test(word) || /^(and|or|of|the|for|to|&)$/i.test(word));
 
+const genericRequirementHeading = /^(?:(?:(?:minimum|required|preferred|technical|core)\s+)?(?:requirements?|qualifications?|skills?)|must[- ]?haves?|nice[- ]?to[- ]?haves?)$/i;
+
 // Split posting copy into one line per bullet / sentence that says something.
-export function splitLines(value) {
+export function splitLines(value, { allowShort = false } = {}) {
   const lines = [];
+  const minWords = allowShort ? 1 : 3;
   for (const raw of plainText(value).split(/\n|•|▪|◦|·/)) {
     const line = raw.replace(/^\s*(?:[-*–]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
-    if (wordCount(line) < 3 || /:$/.test(line) || isHeading(line)) continue;
+    if (wordCount(line) < minWords || /:$/.test(line)
+      || (allowShort ? genericRequirementHeading.test(line) : isHeading(line))) continue;
     // Long paragraphs become separate sentences so each one can be matched.
     const parts = wordCount(line) > 35 ? line.split(/(?<=[.!?])\s+(?=[A-Z])/) : [line];
-    for (const part of parts) if (wordCount(part) >= 3) lines.push(part.trim());
+    for (const part of parts) if (wordCount(part) >= minWords) lines.push(part.trim());
   }
   return [...new Set(lines)];
 }
 
 export function jobItems(job) {
   const { maxRequirements, maxResponsibilities, requirementWeight, responsibilityWeight } = MATCH_SETTINGS;
-  const requirements = splitLines(job.requirements).slice(0, maxRequirements)
+  const requiredSkills = (Array.isArray(job.required_skills) ? job.required_skills : [])
+    .map((text) => ({ text, source: 'required_skill', weight: requirementWeight }));
+  const preferredSkills = (Array.isArray(job.preferred_skills) ? job.preferred_skills : [])
+    .map((text) => ({ text, source: 'preferred_skill', weight: responsibilityWeight }));
+  const requirements = splitLines(job.requirements, { allowShort: true }).slice(0, maxRequirements)
     .map((text) => ({ text, source: 'requirement', weight: requirementWeight }));
   const seen = new Set(requirements.map((item) => item.text));
   const responsibilities = splitLines(job.description).filter((text) => !seen.has(text))
     .slice(0, maxResponsibilities)
     .map((text) => ({ text, source: 'description', weight: responsibilityWeight }));
-  return [...requirements, ...responsibilities];
+  return [...requiredSkills, ...requirements, ...preferredSkills, ...responsibilities];
 }
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
-const firstList = (...lists) => lists.find((list) => Array.isArray(list) && list.length) || [];
 const skillName = (skill) => (typeof skill === 'string' ? skill : skill?.name || '').trim();
 
 export function resumeItems(profile) {
@@ -106,22 +111,23 @@ export function resumeItems(profile) {
     if (clean && !items.some((item) => item.text === clean)) items.push({ text: clean, type });
   };
 
-  const summary = resume.summary || resume.professionalSummary || profile?.summary || '';
+  const summary = resume.summary ?? resume.professionalSummary ?? profile?.summary ?? '';
   for (const sentence of plainText(summary).split(/(?<=[.!?])\s+/)) if (wordCount(sentence) >= 3) add(sentence, 'summary');
 
-  for (const entry of firstList(profile?.experience, resume.experience)) {
+  for (const entry of Array.isArray(resume.experience) ? resume.experience : asArray(profile?.experience)) {
     const title = [entry?.title, entry?.company && `at ${entry.company}`].filter(Boolean).join(' ');
     if (title) add(title, 'experience');
     const duties = [...asArray(entry?.responsibilities), entry?.description].filter(Boolean);
     for (const duty of duties) add(entry?.title ? `${entry.title}: ${duty}` : duty, 'experience');
   }
 
-  for (const entry of firstList(profile?.education, resume.education)) {
+  for (const entry of Array.isArray(resume.education) ? resume.education : asArray(profile?.education)) {
     add([entry?.degree, entry?.degreeLevel, entry?.fieldOfStudy || entry?.field, entry?.school && `from ${entry.school}`]
       .filter(Boolean).join(' '), 'education');
   }
 
-  const skills = [...new Set([...asArray(profile?.skills), ...asArray(resume.skills)].map(skillName).filter(Boolean))];
+  const skills = [...new Set(asArray(Array.isArray(resume.skills) ? resume.skills : profile?.skills)
+    .map(skillName).filter(Boolean))];
   for (const skill of skills) add(skill, 'skill');
 
   return items.slice(0, MATCH_SETTINGS.maxEvidence);
@@ -153,6 +159,17 @@ const statusFor = (similarity) => (similarity >= MATCH_SETTINGS.metAt ? 'met'
   : similarity >= MATCH_SETTINGS.partialAt ? 'partial' : 'missing');
 
 const evidenceWords = (text) => String(text || '').toLowerCase().match(/[a-z][a-z0-9+#.]*/g) || [];
+const namedSkillRequirement = (requirement) => ['required_skill', 'preferred_skill'].includes(requirement.source)
+  || (requirement.source === 'requirement' && wordCount(requirement.text) <= 2
+    && /^[\p{L}\p{N}+#. /-]+$/u.test(requirement.text)
+    && !/\b(years?|degree|experience|license|certification)\b/i.test(requirement.text));
+const namedSkillEvidence = (name, evidence) => {
+  const tokens = String(name).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}+#]+/gu) || [];
+  if (!tokens.length) return null;
+  const escaped = tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}+#])${escaped.join('[\\s.\\/-]*')}(?![\\p{L}\\p{N}+#])`, 'iu');
+  return evidence.find((item) => pattern.test(item.text)) || null;
+};
 const singular = (word) => word.length > 4 && word.endsWith('s') ? word.slice(0, -1) : word;
 const genericWords = new Set(['ability', 'about', 'after', 'also', 'clear', 'clearly', 'degree', 'equivalent',
   'experience', 'hands', 'have', 'least', 'more', 'practical', 'required', 'skill', 'skills', 'their',
@@ -200,6 +217,16 @@ export function scoreAnalysis({ requirements, evidence, overallSimilarity }) {
       if (similarity != null && (!best || similarity > best.similarity)) best = { item, similarity };
     }
     const similarity = best?.similarity ?? 0;
+    if (namedSkillRequirement(requirement)) {
+      const support = namedSkillEvidence(requirement.text, evidence);
+      return {
+        text: requirement.text, source: requirement.source, weight: requirement.weight,
+        similarity: Math.round(similarity * 1000) / 1000,
+        credit: support ? 1 : 0, status: support ? 'met' : 'missing',
+        matchMethod: 'named_skill', evidence: support?.text || null,
+        evidenceType: support?.type || null,
+      };
+    }
     let status = best ? statusFor(similarity) : 'missing';
     let matchMethod = 'embedding';
     let support = status !== 'missing' ? best?.item : null;
@@ -236,10 +263,8 @@ export function scoreAnalysis({ requirements, evidence, overallSimilarity }) {
   });
 
   const totalWeight = rows.reduce((sum, row) => sum + row.weight, 0);
-  const overall = Number.isFinite(overallSimilarity)
-    ? clamp01((overallSimilarity - MATCH_SETTINGS.overallFloor) / (MATCH_SETTINGS.overallCeiling - MATCH_SETTINGS.overallFloor))
-    : 0;
-  const coverage = totalWeight ? rows.reduce((sum, row) => sum + row.credit * row.weight, 0) / totalWeight : overall;
+  const overall = Number.isFinite(overallSimilarity) ? clamp01(overallSimilarity) : 0;
+  const coverage = totalWeight ? rows.reduce((sum, row) => sum + row.credit * row.weight, 0) / totalWeight : 0;
   const hasEvidence = evidence.length > 0;
   const score = hasEvidence
     ? Math.round(100 * clamp01(MATCH_SETTINGS.coverageWeight * coverage + MATCH_SETTINGS.overallWeight * overall))
@@ -341,7 +366,7 @@ export async function analyzeJobsForCandidate({ supabase, ai, candidateId, jobId
   const [{ data: profile, error: profileError }, { data: jobs, error: jobsError }, { data: cached, error: cacheError }] = await Promise.all([
     supabase.from('candidate_profiles').select('*').eq('id', candidateId).maybeSingle(),
     supabase.from('job_postings')
-      .select('id,title,description,requirements,job_embedding,status,is_archived')
+      .select('id,title,description,requirements,required_skills,preferred_skills,job_embedding,status,is_archived')
       .in('id', jobIds),
     supabase.from('job_match_analysis').select('*').eq('candidate_id', candidateId).in('job_id', jobIds),
   ]);
@@ -400,6 +425,6 @@ export async function analyzeJobsForCandidate({ supabase, ai, candidateId, jobId
   }
 
   const { error: saveError } = await supabase.from('job_match_analysis').upsert(rows, { onConflict: 'candidate_id,job_id' });
-  if (saveError) console.error('Could not cache match analysis:', saveError.message);
+  if (saveError) throw stepError('Supabase write of job_match_analysis', saveError);
   return results;
 }

@@ -98,7 +98,7 @@ export function createApplicationForm(profile = {}) {
   const resume = profile.resume_data || {};
   const objectRows = (items) => Array.isArray(items) ? items.filter((item) => item && typeof item === 'object') : [];
   const education = objectRows(resume.education || profile.education);
-  const skills = profile.skills || resume.skills || [];
+  const skills = Array.isArray(resume.skills) ? resume.skills : (profile.skills || []);
   const rawLanguages = resume.languages || profile.languages;
   const languages = Array.isArray(rawLanguages) ? rawLanguages.filter(Boolean) : [];
   const qualifications = objectRows(resume.qualifications || profile.qualifications);
@@ -109,7 +109,7 @@ export function createApplicationForm(profile = {}) {
     phone: profile.phone || '',
     location: profile.location || '',
     profileUrl: resume.links?.linkedin || resume.links?.portfolio || '',
-    summary: profile.summary || resume.summary || resume.professionalSummary || '',
+    summary: resume.summary ?? resume.professionalSummary ?? profile.summary ?? '',
     education: education.length
       ? education.map((item) => ({
           degreeLevel: item.degreeLevel || item.degree || '',
@@ -145,7 +145,7 @@ export function createApplicationForm(profile = {}) {
  */
 
 export function getCandidateSkills(profile) {
-  const values = profile?.skills || profile?.resume_data?.skills || [];
+  const values = Array.isArray(profile?.resume_data?.skills) ? profile.resume_data.skills : (profile?.skills || []);
   return (Array.isArray(values) ? values : [])
     .map((value) => typeof value === 'string' ? value.trim() : value?.name?.trim())
     .filter(Boolean);

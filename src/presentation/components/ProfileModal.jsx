@@ -8,9 +8,24 @@ import { cacheCandidateProfile, getCachedCandidateProfile, invalidateCachedCandi
   isCandidateProfileCacheFresh, updateCachedCandidateProfile } from '../../data/candidateProfileCache';
 
 const MAX_RESUME_MB = 10;
+const draftKey = (userId) => `resumatch:profile-draft:${userId}`;
+const readDraft = (userId) => {
+  if (!userId) return null;
+  try {
+    const value = JSON.parse(sessionStorage.getItem(draftKey(userId)) || 'null');
+    return value && typeof value === 'object' && !Array.isArray(value)
+      && Array.isArray(value.experiences) && Array.isArray(value.education)
+      && Array.isArray(value.skills) && value.links && typeof value.links === 'object'
+      ? value : null;
+  } catch { return null; }
+};
+const clearDraft = (userId) => {
+  if (!userId) return;
+  try { sessionStorage.removeItem(draftKey(userId)); } catch { /* Storage may be unavailable. */ }
+};
 const isPdfFile = (file) => file && /\.pdf$/i.test(file.name || '') && (!file.type || file.type === 'application/pdf');
 
-// Normalise a failure from /api/parse-resume (or the network) into what the
+// Normalise a failure from /api/resume (or the network) into what the
 // candidate sees: what went wrong, what to do next, and whether retrying helps.
 const toParseProblem = (result) => ({
   code: result?.code || 'UNKNOWN',
@@ -22,11 +37,12 @@ const toParseProblem = (result) => ({
 });
 
 // FIXED: Added isRecruiterView to the props
-export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView = false }) => {
-  const [initialCache] = useState(() => getCachedCandidateProfile(user?.id));
+export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = true, isRecruiterView = false }) => {
+  const [initialCache] = useState(() => isRecruiterView ? null : getCachedCandidateProfile(user?.id));
+  const [initialDraft] = useState(() => isRecruiterView ? null : readDraft(user?.id));
   const initialProfile = initialCache?.profile;
   const [activeTab, setActiveTab] = useState('experience');
-  const [isEditable, setIsEditable] = useState(false);
+  const [isEditable, setIsEditable] = useState(Boolean(initialDraft));
   const [resumeData, setResumeData] = useState(initialProfile?.resumeData || null);
   const [originalResumeName, setOriginalResumeName] = useState(initialProfile?.originalResumeName || '');
   
@@ -45,16 +61,19 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
   
   const fileInputRef = useRef(null);
   const localRevisionRef = useRef(0);
-  const editingRef = useRef(false);
+  const editingRef = useRef(Boolean(initialDraft));
+  const draftRef = useRef(null);
   
-  const [phone, setPhone] = useState(initialProfile?.phone || '');
-  const [location, setLocation] = useState(initialProfile?.location || '');
+  const [phone, setPhone] = useState(initialDraft?.phone ?? initialProfile?.phone ?? '');
+  const [location, setLocation] = useState(initialDraft?.location ?? initialProfile?.location ?? '');
+  const [headline, setHeadline] = useState(initialDraft?.headline ?? initialProfile?.headline ?? '');
+  const [summary, setSummary] = useState(initialDraft?.summary ?? initialProfile?.summary ?? '');
   
-  const [experiences, setExperiences] = useState(initialProfile?.experiences || []);
-  const [skills, setSkills] = useState(initialProfile?.skills || []);
-  const [education, setEducation] = useState(initialProfile?.education || []);
-  const [links, setLinks] = useState(initialProfile?.links || { portfolio: '', linkedin: '', facebook: '', github: '' });
-  const [isEditingData, setIsEditingData] = useState(false);
+  const [experiences, setExperiences] = useState(initialDraft?.experiences ?? initialProfile?.experiences ?? []);
+  const [skills, setSkills] = useState(initialDraft?.skills ?? initialProfile?.skills ?? []);
+  const [education, setEducation] = useState(initialDraft?.education ?? initialProfile?.education ?? []);
+  const [links, setLinks] = useState(initialDraft?.links ?? initialProfile?.links ?? { portfolio: '', linkedin: '', facebook: '', github: '' });
+  const [isEditingData, setIsEditingData] = useState(Boolean(initialDraft));
   const [isSavingData, setIsSavingData] = useState(false);
   const [profileErrors, setProfileErrors] = useState({});
   const [isLoadingProfile, setIsLoadingProfile] = useState(!initialProfile);
@@ -69,6 +88,18 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
     editingRef.current = isEditable || isEditingData || isUploading || isParsing || isDeleting;
   }, [isEditable, isEditingData, isUploading, isParsing, isDeleting]);
 
+  draftRef.current = isEditable && !isRecruiterView
+    ? { phone, location, headline, summary, experiences, skills, education, links } : null;
+  useEffect(() => {
+    if (!user?.id || isRecruiterView) return undefined;
+    const saveDraft = () => {
+      if (!draftRef.current) return;
+      try { sessionStorage.setItem(draftKey(user.id), JSON.stringify(draftRef.current)); } catch { /* Storage may be unavailable. */ }
+    };
+    const timer = setInterval(saveDraft, 30_000);
+    return () => { clearInterval(timer); saveDraft(); };
+  }, [user?.id, isRecruiterView]);
+
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
@@ -77,8 +108,8 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
         setIsLoadingProfile(false);
         return;
       }
-      const cached = getCachedCandidateProfile(user.id);
-      if (reloadKey === 0 && isCandidateProfileCacheFresh(cached)) return;
+      const cached = isRecruiterView ? null : getCachedCandidateProfile(user.id);
+      if (!isRecruiterView && reloadKey === 0 && isCandidateProfileCacheFresh(cached)) return;
       setIsLoadingProfile(!cached && !hasProfileData);
       setProfileLoadError('');
       const revisionAtStart = localRevisionRef.current;
@@ -98,6 +129,8 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
           } : null,
           phone: saved?.phone || '',
           location: saved?.location || '',
+          headline: parsed.headline || '',
+          summary: parsed.summary ?? parsed.professionalSummary ?? saved?.summary ?? '',
           originalResumeName: parsed.originalFileName || '',
           experiences: parsed.experience || [],
           skills: filterResumeSkills(parsed.skills),
@@ -105,12 +138,14 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
           links: parsed.links || { portfolio: '', linkedin: '', facebook: '', github: '' },
         };
         if (revisionAtStart !== localRevisionRef.current) return;
-        cacheCandidateProfile(user.id, snapshot);
+        if (!isRecruiterView) cacheCandidateProfile(user.id, snapshot);
+        setResumeData(snapshot.resumeData);
+        setOriginalResumeName(snapshot.originalResumeName);
         if (!editingRef.current) {
-          setResumeData(snapshot.resumeData);
           setPhone(snapshot.phone);
           setLocation(snapshot.location);
-          setOriginalResumeName(snapshot.originalResumeName);
+          setHeadline(snapshot.headline);
+          setSummary(snapshot.summary);
           setExperiences(snapshot.experiences);
           setSkills(snapshot.skills);
           setEducation(snapshot.education);
@@ -125,7 +160,7 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
     };
     load();
     return () => { cancelled = true; };
-  }, [user?.id, reloadKey]);
+  }, [user?.id, reloadKey, isRecruiterView]);
 
   const handleFileSelect = (event) => {
     const file = event.target.files[0];
@@ -177,11 +212,16 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
         body: file,
       });
       if (!result.success) {
-        setParseProblem({ ...toParseProblem(result), nextStep: 'Check the PDF or connection, then choose the file again.', retryable: false });
+        setParseProblem({ ...toParseProblem(result), nextStep: result.nextStep || 'Choose the PDF again to retry.' });
         return;
       }
       setPendingFile(null);
+      draftRef.current = null;
+      clearDraft(user.id);
+      setIsEditable(false);
+      setIsEditingData(false);
       invalidateCachedCandidateProfile(user.id);
+      onProfileChanged?.();
     } catch (error) {
       setParseProblem(toParseProblem({ message: error.message }));
     } finally {
@@ -248,6 +288,7 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
     }
 
     setResumeData(null);
+    clearDraft(user.id);
     setOriginalResumeName('');
     setExperiences([]);
     setEducation([]);
@@ -255,42 +296,34 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
     if (fileInputRef.current) fileInputRef.current.value = '';
     setIsDeleting(false);
     setShowDeleteModal(false);
+    onProfileChanged?.();
   };
 
   const handleFinalSaveAndClose = async () => {
-    const errors = profileValidation(phone, location, links, experiences, education, skills);
+    const errors = profileValidation(phone, location, links, experiences, education, skills, headline, summary);
     setProfileErrors(errors);
     const firstError = Object.keys(errors).find((key) => errors[key]);
     if (firstError) {
       if (firstError.startsWith('experience_')) setActiveTab('experience');
       else if (firstError.startsWith('education_')) setActiveTab('education');
       else if (firstError === 'skills') setActiveTab('skills');
-      else if (!['phone', 'location'].includes(firstError)) setActiveTab('links');
+      else if (!['phone', 'location', 'headline', 'summary'].includes(firstError)) setActiveTab('links');
       return;
     }
     localRevisionRef.current += 1;
     setIsSavingData(true);
-    const updatedResumeData = {
-      experience: experiences,
-      education: education,
-      skills: skills,
-      originalFileName: originalResumeName,
-      links: links
-    };
-    const { error: saveError } = await supabase
-      .from('candidate_profiles')
-      .update({ 
-        resume_data: updatedResumeData,
-        skills,
-        phone: phone,       
-        location: location  
-      })
-      .eq('id', user.id);
+    const result = await apiFetch('/api/resume-data', {
+      method: 'PUT',
+      body: JSON.stringify({ experience: experiences, education, skills, links, phone, location, headline, summary }),
+    });
     setIsSavingData(false);
-    if (saveError) { setResumeError(`Could not save profile: ${saveError.message}`); return; }
-    updateCachedCandidateProfile(user.id, { experiences, education, skills, originalResumeName, links, phone, location });
+    if (!result?.success) { setResumeError(`Could not save profile: ${result?.message || 'Please try again.'}`); return; }
+    draftRef.current = null;
+    clearDraft(user.id);
+    updateCachedCandidateProfile(user.id, { experiences, education, skills, originalResumeName, links, phone, location, headline, summary });
     setIsEditingData(false);
     setIsEditable(false); 
+    onProfileChanged?.();
   };
 
   const handleEduChange = (index, field, value) => {
@@ -384,6 +417,21 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
                     </span>
                   )}
                 </div>
+                <div className="space-y-2">
+                  {isEditable && !isPreviewMode ? (
+                    <>
+                      <input aria-label="Professional headline" maxLength={150} value={headline} onChange={(event) => setHeadline(event.target.value)} placeholder="Professional headline" className={`w-full rounded-lg border px-3 py-2 text-sm ${isDarkMode ? 'border-white/10 bg-[#0a121c] text-white' : 'border-slate-300 bg-white text-slate-900'}`} />
+                      {profileErrors.headline && <p role="alert" className="text-xs text-red-500">{profileErrors.headline}</p>}
+                      <textarea aria-label="Professional summary" maxLength={1000} rows={3} value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="Professional summary" className={`w-full rounded-lg border px-3 py-2 text-sm ${isDarkMode ? 'border-white/10 bg-[#0a121c] text-white' : 'border-slate-300 bg-white text-slate-900'}`} />
+                      {profileErrors.summary && <p role="alert" className="text-xs text-red-500">{profileErrors.summary}</p>}
+                    </>
+                  ) : (
+                    <>
+                      {headline && <p className={`text-sm font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>{headline}</p>}
+                      {summary && <p className={`whitespace-pre-wrap text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>{summary}</p>}
+                    </>
+                  )}
+                </div>
                 <div className={`flex flex-wrap items-center gap-2 text-xs transition-colors ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                   
                   {/* LOCATION INPUT */}
@@ -437,7 +485,7 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
                 {!isPreviewMode && (
                   <div className={`flex items-center gap-1.5 text-[11px] ${isEditingData ? (isDarkMode ? 'text-amber-300' : 'text-amber-700') : 'text-[#4fa784]'}`}>
                     {!isEditingData && <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>}
-                    {isEditingData ? 'Edits are saved only when you select Save Changes.' : 'Last synced with AI Today'}
+                    {isEditingData ? 'Draft saved in this tab every 30 seconds. Select Save Changes to update your profile.' : 'Last synced with AI Today'}
                   </div>
                 )}
               </div>
@@ -509,7 +557,7 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
                     </div>
                   </div>
                   <div className="flex items-center gap-2 w-full sm:w-auto">
-                    <button
+                    {!isRecruiterView && <button
                       type="button"
                       onClick={handleDownload}
                       disabled={isDownloading || isUploading}
@@ -519,7 +567,7 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
                         ? <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8h-8z"></path></svg>
                         : <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>}
                       {isDownloading ? 'Downloading…' : 'Download'}
-                    </button>
+                    </button>}
                     {!isPreviewMode && (
                       <button
                         onClick={() => fileInputRef.current.click()}
@@ -575,6 +623,12 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
                     </p>
                   )}
                   <div className="mt-3 flex flex-wrap gap-2">
+                    {parseProblem.retryable && pendingFile && (
+                      <button type="button" onClick={confirmUpload} disabled={isUploading}
+                        className="rounded-lg bg-[#ea6036] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">
+                        Try again
+                      </button>
+                    )}
                     <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isUploading}
                       className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${isDarkMode ? 'border-white/15 text-slate-200 hover:bg-white/5' : 'border-amber-300 text-amber-900 hover:bg-white'}`}>
                       Upload a different PDF

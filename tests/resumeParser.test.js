@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createParseResumeHandler, generateResumeContent, interpretReply, mergeResumeContact } from '../resumeParser.js';
+import { readFileSync } from 'node:fs';
+import { createParseResumeHandler, generateResumeContent, inspectPdf, interpretReply, mergeResumeContact } from '../resumeParser.js';
+
+const validPdf = readFileSync(new URL('../output/pdf/parser-test-resume.pdf', import.meta.url));
 
 test('uses the fallback model when the primary resume model is overloaded', async () => {
   const calls = [];
@@ -42,15 +45,42 @@ test('resume contact extraction accepts valid contact and ignores invented or ma
     { phone: '09171234567', location: 'Manila, Metro Manila' });
 });
 
+test('resume parsing drops unusable AI rows and normalizes fields before saving', () => {
+  const parsed = interpretReply(JSON.stringify({
+    experience: [null, {}, { title: ' Engineer ', company: null, responsibilities: [null, ' Built APIs ', 42] }],
+    education: [{ degree: 42 }, { degree: ' Computer Science ', school: ' University ', year: 2024 }],
+    skills: [' React ', 7],
+  }));
+  assert.deepEqual(parsed.experience, [{
+    title: 'Engineer', company: '', startDate: '', endDate: '', responsibilities: ['Built APIs'],
+  }]);
+  assert.deepEqual(parsed.education, [{ degree: 'Computer Science', school: 'University', year: '' }]);
+  assert.deepEqual(parsed.skills, ['React']);
+  assert.throws(() => interpretReply(JSON.stringify({ experience: [{}], education: [null], skills: [7] })),
+    (error) => error.code === 'INVALID_RESULT');
+});
+
+test('PDF preflight rejects a marker without a cross-reference and trailer', () => {
+  assert.equal(inspectPdf(validPdf).encrypted, false);
+  assert.throws(() => inspectPdf(Buffer.from('%PDF-1.4\nplain text')), (error) => error.code === 'NOT_PDF');
+});
+
+test('incomplete model output is a retryable reader error, not an unreadable PDF', () => {
+  assert.throws(() => interpretReply('{"skills": ["React"'), (error) => error.code === 'INVALID_RESULT');
+  assert.throws(() => interpretReply('{"error":"unreadable"}'), (error) => error.code === 'NO_TEXT');
+});
+
 test('resume parsing fills only missing saved contact fields', async () => {
   let updatePayload;
   let embeddingInput;
   const existing = { phone: '09171234567', location: '', resume_data: { links: { github: 'https://github.com/example' } } };
   const supabase = {
-    storage: { from: () => ({ download: async () => ({ data: new Blob(['%PDF-1.4\nresume']) }) }) },
+    storage: { from: () => ({ upload: async () => ({ error: null }) }) },
     from: () => ({
       select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: existing, error: null }) }) }),
-      update: (payload) => { updatePayload = payload; return { eq: async () => ({ error: null }) }; },
+      update: (payload) => { updatePayload = payload; return { eq: () => ({
+        select: () => ({ maybeSingle: async () => ({ data: { id: 'candidate-1' }, error: null }) }),
+      }) }; },
     }),
   };
   const ai = { models: {
@@ -59,7 +89,7 @@ test('resume parsing fills only missing saved contact fields', async () => {
   } };
   const response = { json(value) { this.body = value; return this; }, status(code) { this.code = code; return this; } };
   await createParseResumeHandler({ supabase, ai })(
-    { user: { id: 'candidate-1' }, body: { userId: 'candidate-1', fileName: 'candidate-1-resume.pdf' } }, response);
+    { method: 'PUT', user: { id: 'candidate-1' }, headers: { 'x-resume-filename': 'Resume.pdf' }, body: validPdf }, response);
   assert.equal(response.body.success, true);
   assert.equal(updatePayload.phone, undefined);
   assert.equal(updatePayload.location, 'Manila');
@@ -95,14 +125,43 @@ test('replacement validates bytes before storage and activates only a successful
   assert.equal(response.body.code, 'NOT_PDF');
   assert.equal(calls.length, 0);
 
-  await parse({ ...request, body: Buffer.from('%PDF-1.4\n/Encrypt') }, response);
+  const encryptedPdf = Buffer.from(validPdf);
+  encryptedPdf.write('/Encrypt', encryptedPdf.indexOf('/Type /Catalog'), 'latin1');
+  await parse({ ...request, body: encryptedPdf }, response);
   assert.equal(response.body.code, 'PASSWORD_PROTECTED');
   assert.equal(calls.length, 0);
 
-  await parse({ ...request, body: Buffer.from('%PDF-1.4\nresume') }, response);
+  await parse({ ...request, body: validPdf }, response);
   assert.equal(response.body.success, true);
   assert.match(calls[0].path, /^versions\/candidate-1\/[a-f0-9-]+\.pdf$/);
   assert.equal(calls[0].options.upsert, false);
   assert.equal(calls[1].resume_data.activeFile.name, calls[0].path);
   assert.notEqual(calls[1].resume_data.activeFile.name, existing.resume_data.activeFile.name);
+});
+
+test('legacy parse requests cannot overwrite the active resume', async () => {
+  let calls = 0;
+  const supabase = { storage: { from: () => { calls += 1; return {}; } }, from: () => { calls += 1; return {}; } };
+  const ai = { models: { generateContent: () => { calls += 1; } } };
+  const response = { json(value) { this.body = value; return this; }, status(code) { this.code = code; return this; } };
+  await createParseResumeHandler({ supabase, ai })({
+    method: 'POST', user: { id: 'candidate-1' }, body: { userId: 'candidate-1', fileName: 'candidate-1-resume.pdf' },
+  }, response);
+  assert.equal(response.code, 405);
+  assert.equal(calls, 0);
+});
+
+test('invalid model output leaves the previous resume active', async () => {
+  let writes = 0;
+  const supabase = { storage: { from: () => ({ upload: () => { writes += 1; } }) },
+    from: () => { writes += 1; return {}; } };
+  const ai = { models: { generateContent: async () => ({ text: '{"skills": ["React"' }) } };
+  const response = { json(value) { this.body = value; return this; }, status(code) { this.code = code; return this; } };
+  await createParseResumeHandler({ supabase, ai })({
+    method: 'PUT', user: { id: 'candidate-1' }, headers: { 'x-resume-filename': 'Resume.pdf' }, body: validPdf,
+  }, response);
+  assert.equal(response.code, 502);
+  assert.equal(response.body.code, 'INVALID_RESULT');
+  assert.equal(response.body.retryable, true);
+  assert.equal(writes, 0);
 });
