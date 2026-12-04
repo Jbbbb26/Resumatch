@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+// Share links for jobs and company pages. Phones and tablets get the device's own
+// share sheet; desktops get a small menu (copy link, Facebook, LinkedIn, X, email).
+
+// Links always point at the live site (VITE_PUBLIC_SITE_URL), so links shared while
+// testing on localhost still work for other people and for Facebook/LinkedIn/X.
 const siteUrl = () => (import.meta.env.VITE_PUBLIC_SITE_URL || window.location.origin).replace(/\/$/, '');
 export const jobShareUrl = (jobId) => `${siteUrl()}/jobs/${encodeURIComponent(jobId)}`;
 export const companyShareUrl = (companyId) => `${siteUrl()}/companies/${encodeURIComponent(companyId)}`;
@@ -13,6 +18,7 @@ async function copyText(text) {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    // Older browsers / non-secure origins: fall back to a hidden textarea.
     const field = document.createElement('textarea');
     field.value = text;
     field.setAttribute('readonly', '');
@@ -39,9 +45,14 @@ const ShareIcon = ({ className = 'h-5 w-5' }) => (
   </svg>
 );
 
+/**
+ * @param {{ url: string, title: string, text?: string, label?: string, variant?: 'icon'|'button',
+ *   isDarkMode?: boolean, className?: string }} props
+ * variant "icon": round icon button (job cards). "button": icon + label, styled by className.
+ */
 export function ShareButton({ url, title, text = '', label = 'Share', variant = 'button', isDarkMode = false, className = '' }) {
-  const [menu, setMenu] = useState(null);
-  const [status, setStatus] = useState('');
+  const [menu, setMenu] = useState(null); // { top, left } when open
+  const [status, setStatus] = useState(''); // '' | 'copied' | 'error'
   const buttonRef = useRef(null);
   const menuRef = useRef(null);
 
@@ -76,6 +87,7 @@ export function ShareButton({ url, title, text = '', label = 'Share', variant = 
   }, [status]);
 
   const handleClick = async (event) => {
+    // Job cards are clickable; sharing must not also open the job.
     event.preventDefault();
     event.stopPropagation();
     if (menu) return close();
@@ -84,7 +96,7 @@ export function ShareButton({ url, title, text = '', label = 'Share', variant = 
         await navigator.share({ title, text, url });
         return;
       } catch (shareError) {
-        if (shareError?.name === 'AbortError') return;
+        if (shareError?.name === 'AbortError') return; // user closed the share sheet
       }
     }
     const rect = buttonRef.current.getBoundingClientRect();
@@ -104,9 +116,11 @@ export function ShareButton({ url, title, text = '', label = 'Share', variant = 
   const emailBody = encodeURIComponent(`${text ? `${text}\n\n` : ''}${url}`);
   const local = isLocalUrl(url);
   const links = [
+    // Facebook and LinkedIn read the page themselves, so they need a public link.
     { name: 'Facebook', href: `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`, needsPublic: true },
     { name: 'LinkedIn', href: `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`, needsPublic: true },
     { name: 'X (Twitter)', href: `https://x.com/intent/tweet?text=${encodedText}&url=${encodedUrl}` },
+    // Web Gmail works without a mail app; "Email app" uses the computer's default mail program.
     { name: 'Gmail', href: `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(title)}&body=${emailBody}` },
     { name: 'Email app', href: `mailto:?subject=${encodeURIComponent(title)}&body=${emailBody}`, sameTab: true },
   ];

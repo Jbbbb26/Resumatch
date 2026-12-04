@@ -1,9 +1,10 @@
 import { Link, useNavigate } from 'react-router-dom';
 import AppIcon from '../../../assets/Icon.png';
-import { useAuth } from '../../hooks/useAuth';
+import { rememberReturnPath } from '../../data/services/returnPath';
 
+// Header for signed-out visitors on public pages (shared job and company links).
+// Sign in / Sign up remember the current page so the visitor comes back to it.
 export function GuestHeader({ isDarkMode = false, toggleTheme }) {
-  const { rememberReturnPath } = useAuth();
   const navigate = useNavigate();
   const go = (path) => {
     rememberReturnPath(window.location.pathname);

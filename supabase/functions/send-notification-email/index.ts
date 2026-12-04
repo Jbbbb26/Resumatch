@@ -41,7 +41,7 @@ Deno.serve(async (req) => {
     return json({ error: "Invalid JSON" }, 400);
   }
 
-  const allowed = [...CANDIDATE_EMAIL_TYPES, ...(env("EMAIL_RECRUITER_NOTIFICATIONS") === "true" ? RECRUITER_EMAIL_TYPES : [])];
+  const allowed = [...CANDIDATE_EMAIL_TYPES, "new_message", ...(env("EMAIL_RECRUITER_NOTIFICATIONS") === "true" ? RECRUITER_EMAIL_TYPES : [])];
   if (!allowed.includes(notification.type)) return json({ skipped: `type ${notification.type} is not emailed` });
 
   const missing = ["EMAILJS_SERVICE_ID", "EMAILJS_PUBLIC_KEY", "EMAILJS_PRIVATE_KEY", "EMAILJS_NOTIFICATION_TEMPLATE_ID", "APP_URL"]
@@ -56,6 +56,15 @@ Deno.serve(async (req) => {
   });
 
   try {
+    const { data: preferences, error: preferencesError } = await supabase
+      .from("notification_preferences")
+      .select("application_emails,message_emails")
+      .eq("user_id", notification.user_id)
+      .maybeSingle();
+    if (preferencesError) throw preferencesError;
+    if (notification.type === "new_message" && preferences?.message_emails === false) return json({ skipped: "message emails disabled" });
+    if (notification.type !== "new_message" && preferences?.application_emails === false) return json({ skipped: "application emails disabled" });
+
     const { data: userData, error: userError } = await supabase.auth.admin.getUserById(notification.user_id);
     const email = userData?.user?.email;
     if (userError || !email) throw new Error(`No email for user ${notification.user_id}: ${userError?.message ?? "not found"}`);
@@ -64,14 +73,19 @@ Deno.serve(async (req) => {
 
     let application = null;
     let companyName = "";
+    let jobTitle = "";
     if (notification.application_id) {
       const { data } = await supabase
         .from("applications")
-        .select("status, interview_at, interview_mode, interview_location, interview_notes, candidate_feedback, job_postings(recruiter_id)")
+        .select("candidate_id, status, interview_at, interview_mode, interview_location, interview_notes, candidate_feedback, job_postings(title,recruiter_id)")
         .eq("id", notification.application_id)
         .maybeSingle();
       application = data;
+      if (CANDIDATE_EMAIL_TYPES.includes(notification.type) && (!data || data.candidate_id !== notification.user_id)) {
+        return json({ skipped: "notification is not for this applicant" });
+      }
       const recruiterId = (data as any)?.job_postings?.recruiter_id;
+      jobTitle = (data as any)?.job_postings?.title ?? "";
       if (recruiterId) {
         const { data: employer } = await supabase.from("employers").select("companyName").eq("id", recruiterId).maybeSingle();
         companyName = employer?.companyName ?? "";
@@ -79,7 +93,7 @@ Deno.serve(async (req) => {
     }
 
     const content = buildNotificationEmail({
-      notification, application, companyName, recipientName,
+      notification, application, companyName, jobTitle, recipientName,
       appUrl: env("APP_URL"), timeZone: env("EMAIL_TIMEZONE") || "Asia/Manila",
     });
 

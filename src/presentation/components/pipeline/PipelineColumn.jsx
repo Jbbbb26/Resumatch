@@ -1,4 +1,3 @@
-import { useDroppable } from '@dnd-kit/core';
 import { CandidateCard } from './CandidateCard';
 
 const stageColors = {
@@ -11,13 +10,11 @@ const stageColors = {
 };
 
 export function PipelineColumn({ stage, applications, isDarkMode, onView, onMove, onRequestReject }) {
-  const { setNodeRef, isOver } = useDroppable({ id: stage.id });
   const muted = stage.id === 'rejected';
   return (
     <section
-      ref={setNodeRef}
       aria-label={`${stage.label}, ${applications.length} candidates`}
-      className={`flex h-[min(68vh,680px)] w-[300px] flex-col rounded-2xl border p-3 transition-colors ${isOver ? 'border-[#ea6036] bg-[#ea6036]/5' : ''} ${muted ? (isDarkMode ? 'border-white/5 bg-[#0d151f]/70' : 'border-slate-200 bg-slate-100/80') : (isDarkMode ? 'border-white/5 bg-[#101924]' : 'border-slate-200 bg-slate-100/70')}`}
+      className={`flex h-[min(68vh,680px)] w-[300px] flex-col rounded-2xl border p-3 ${muted ? (isDarkMode ? 'border-white/5 bg-[#0d151f]/70' : 'border-slate-200 bg-slate-100/80') : (isDarkMode ? 'border-white/5 bg-[#101924]' : 'border-slate-200 bg-slate-100/70')}`}
     >
       <header className={`mb-3 flex shrink-0 items-center justify-between rounded-xl px-3 py-2 ${isDarkMode ? 'bg-[#121b27]' : 'bg-white'}`}>
         <div className="flex items-center gap-2.5">

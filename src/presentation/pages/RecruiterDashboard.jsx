@@ -1,10 +1,9 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useAuth } from '../../hooks/useAuth';
-import { useApplications } from '../../hooks/useApplications';
-import { useJobData } from '../../hooks/useJobData';
-import { useJobEditor } from '../../hooks/useJobEditor';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { getCurrentUser, logoutUser } from '../../data/services/authService';
+import { apiFetch } from '../../data/services/apiClient';
 import { candidateDisplay } from '../../data/services/candidateDisplay';
+import { supabase } from '../../../supabaseClient.js';
 import { TopHeader } from '../components/TopHeader';
 import { CompanyProfileModal } from '../components/CompanyProfileModal';
 import { ProfileModal } from '../components/ProfileModal';
@@ -14,42 +13,34 @@ import { JOB_STATUS_FILTERS, useJobListings } from '../../hooks/useJobListings';
 import { PipelinePage } from './PipelinePage';
 import { FileUploadField } from '../components/FileUploadField';
 import { useJobAttachments } from '../../hooks/useJobAttachments';
+import { useTheme } from '../../hooks/useTheme';
 import { RichJobEditor } from '../components/RichJobEditor';
+import { jobTextOnly } from '../../data/services/jobText';
 import { MatchAnalysis } from '../components/MatchAnalysis';
-import { EXPERIENCE_LEVELS, JOB_CATEGORIES, JOB_TEXT_LIMITS } from '../../data/jobOptions';
-import { compareByRanking, rankingScore } from '../../data/pipelineStages';
+import { EXPERIENCE_LEVELS, JOB_CATEGORIES } from '../../data/jobOptions';
+import { validateJobFields } from '../../data/validation';
 
+// The map library is only downloaded when a recruiter opens Applicant Locations.
 const LocationAnalyticsPage = lazy(() => import('./LocationAnalyticsPage'));
-
-// Older applications were saved before the application snapshot existed.
-// For those, show the candidate's current profile instead.
-const profileApplicationDetails = (app) => {
-  const raw = app?.candidate_profiles;
-  const profile = (Array.isArray(raw) ? raw[0] : raw) || null;
-  if (!profile) return null;
-  const resume = profile.resume_data && typeof profile.resume_data === 'object' ? profile.resume_data : {};
-  const list = (value, fallback) => (Array.isArray(value) && value.length ? value : (Array.isArray(fallback) ? fallback : []));
-  return {
-    fullName: [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim(),
-    email: profile.email,
-    phone: profile.phone,
-    location: profile.location,
-    summary: resume.summary,
-    education: list(profile.education, resume.education),
-    qualifications: list(profile.qualifications, resume.qualifications),
-    skills: list(profile.skills, resume.skills),
-    languages: list(profile.languages, resume.languages),
-  };
-};
 
 const emptyJobForm = {
   title: '', location: '', work_type: 'Remote', employment_type: 'Full-time', description: '', requirements: '',
   experience_level: '', job_category: '', salary_min: '', salary_max: '',
 };
 
+// Character limits for long text fields (adjust to taste)
+const JOB_TEXT_LIMITS = {
+  description: 5000,   // roughly 700-900 words, typical for a full job post
+  requirements: 3000,  // roughly 400-500 words
+};
 
 const formatPostedDate = (createdAt) => `Posted ${new Date(createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
 
+const APPLICATION_SELECT = `
+  id, match_score, status, applied_at, job_id, candidate_id,
+  job_postings!inner(title, recruiter_id),
+  candidate_profiles(firstName, lastName, email)
+`;
 
 function Badge({ children, positive = false, isDarkMode }) {
   return (
@@ -89,10 +80,15 @@ function CloseButton({ onClick, isDarkMode }) {
   );
 }
 
+/* ------------------------------------------------------------------ Job form (create + edit) */
 function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubmit, isSubmitting, message, isDarkMode }) {
   const isEdit = mode === 'edit';
+  const [fieldErrors, setFieldErrors] = useState({});
   const attachmentState = useJobAttachments(jobId, recruiterId, isEdit || Boolean(jobId));
-  const updateField = (field, value) => setForm((current) => ({ ...current, [field]: value }));
+  const updateField = (field, value) => {
+    setForm((current) => ({ ...current, [field]: value }));
+    setFieldErrors((current) => ({ ...current, [field]: '' }));
+  };
   const inputBg = isDarkMode ? 'bg-[#0a121c] border-white/10 text-white focus:border-[#ea6036]' : 'bg-white border-slate-300 text-slate-900 focus:border-[#ea6036] focus:ring-1 focus:ring-[#ea6036]';
   const labelColor = isDarkMode ? 'text-slate-400' : 'text-slate-600';
   const requestClose = () => {
@@ -108,6 +104,9 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
   }, [isSubmitting, onClose]);
   const handleSubmit = (event) => {
     event.preventDefault();
+    const errors = validateJobFields(form);
+    setFieldErrors(errors);
+    if (Object.values(errors).some(Boolean)) return;
     if (attachmentState.isLoading || attachmentState.validationErrors.length) return;
     onSubmit(event, attachmentState);
   };
@@ -137,11 +136,13 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
           <div className="grid gap-5 md:grid-cols-2">
             <label className="flex flex-col gap-1.5 md:col-span-2">
               <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Job title *</span>
-              <input required value={form.title} onChange={(e) => updateField('title', e.target.value)} placeholder="e.g. Senior Product Designer" className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
+              <input required maxLength={150} value={form.title} onChange={(e) => updateField('title', e.target.value)} placeholder="e.g. Senior Product Designer" className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
+              {fieldErrors.title && <span className="text-xs text-red-500">{fieldErrors.title}</span>}
             </label>
             <label className="flex flex-col gap-1.5">
               <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Location</span>
-              <input value={form.location || ''} onChange={(e) => updateField('location', e.target.value)} placeholder="City or region" className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
+              <input maxLength={180} value={form.location || ''} onChange={(e) => updateField('location', e.target.value)} placeholder="City or region" className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
+              {fieldErrors.location && <span className="text-xs text-red-500">{fieldErrors.location}</span>}
             </label>
             <label className="flex flex-col gap-1.5">
               <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Work type</span>
@@ -177,6 +178,7 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
                 <input type="number" inputMode="numeric" min="0" step="1" aria-label="Maximum monthly salary" value={form.salary_max ?? ''} onChange={(e) => updateField('salary_max', e.target.value)} placeholder="Max, e.g. 35000" className={`w-full rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
               </div>
               <span className={`text-xs ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>Leave blank to hide the salary. Fill in one or both.</span>
+              {(fieldErrors.salary_min || fieldErrors.salary_max) && <span className="text-xs text-red-500">{fieldErrors.salary_min || fieldErrors.salary_max}</span>}
             </fieldset>
             <RichJobEditor
               id="job-description"
@@ -187,6 +189,7 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
               maxLength={JOB_TEXT_LIMITS.description}
               isDarkMode={isDarkMode}
             />
+            {fieldErrors.description && <p className="text-xs text-red-500">{fieldErrors.description}</p>}
             <RichJobEditor
               id="job-requirements"
               label="Requirements"
@@ -196,6 +199,7 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
               maxLength={JOB_TEXT_LIMITS.requirements}
               isDarkMode={isDarkMode}
             />
+            {fieldErrors.requirements && <p className="text-xs text-red-500">{fieldErrors.requirements}</p>}
             <FileUploadField
               files={attachmentState.files}
               attachments={attachmentState.attachments}
@@ -227,34 +231,58 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
   );
 }
 
+/* ------------------------------------------------------------------ Review applications modal */
+
 function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
-  const { listJobApplicants } = useApplications();
-  const { listMatchAnalysesForJob } = useJobData();
+  const PAGE_SIZE = 20;
+  const navigate = useNavigate();
   const [applications, setApplications] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
   const [previewCandidate, setPreviewCandidate] = useState(null);
   const [expandedApplicationId, setExpandedApplicationId] = useState(null);
+  // Per-requirement match breakdown (job_match_analysis), keyed by candidate_id.
   const [analysisByCandidate, setAnalysisByCandidate] = useState({});
   const [withdrawnCount, setWithdrawnCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
+  const loadMoreRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      setIsLoading(true);
+    const load = async (offset = 0) => {
+      if (offset) setLoadingMore(true);
+      else setIsLoading(true);
       setError('');
-      const { data, error: queryError } = await listJobApplicants(job.id);
+      const [{ data, error: queryError, count }, withdrawn] = await Promise.all([supabase
+        .from('applications')
+        .select('id, match_score, status, applied_at, candidate_id, applicant_details, candidate_profiles(firstName, lastName, email)', { count: 'exact' })
+        .eq('job_id', job.id)
+        .neq('status', 'Withdrawn')
+        .order('match_score', { ascending: false })
+        .order('applied_at', { ascending: false })
+        .range(offset, offset + PAGE_SIZE - 1),
+        offset ? Promise.resolve(null) : supabase.from('applications').select('id', { count: 'exact', head: true })
+          .eq('job_id', job.id).eq('status', 'Withdrawn')]);
       if (cancelled) return;
       if (queryError) setError(queryError.message);
       else {
-        setApplications((data || []).filter((app) => app.status !== 'Withdrawn').sort(compareByRanking));
-        setWithdrawnCount((data || []).filter((app) => app.status === 'Withdrawn').length);
+        setApplications((current) => offset ? [...current, ...(data || [])] : (data || []));
+        setTotalCount(count || 0);
+        setHasMore(offset + (data || []).length < (count || 0));
+        if (withdrawn && !withdrawn.error) setWithdrawnCount(withdrawn.count || 0);
       }
       setIsLoading(false);
+      setLoadingMore(false);
 
       const candidateIds = [...new Set((data || []).map((app) => app.candidate_id).filter(Boolean))];
       if (queryError || !candidateIds.length) return;
-      const { data: analyses, error: analysisError } = await listMatchAnalysesForJob(job.id, candidateIds);
+      const { data: analyses, error: analysisError } = await supabase
+        .from('job_match_analysis')
+        .select('candidate_id, score, coverage, overall_similarity, requirements, computed_at')
+        .eq('job_id', job.id)
+        .in('candidate_id', candidateIds);
       if (cancelled) return;
       if (analysisError) {
         console.error('Match analysis load error:', analysisError.message);
@@ -269,6 +297,7 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
       }])));
     };
     load();
+    loadMoreRef.current = load;
     return () => { cancelled = true; };
   }, [job.id]);
 
@@ -284,7 +313,7 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
               <div className={`mb-1 text-xs font-semibold uppercase tracking-wider ${isDarkMode ? 'text-[#4fa784]' : 'text-emerald-600'}`}>Applications</div>
               <h2 className={`text-2xl font-serif font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{job.title}</h2>
               <p className={`mt-1 text-sm ${muted}`}>
-                {isLoading ? 'Loading applicants...' : `${applications.length} ${applications.length === 1 ? 'candidate' : 'candidates'}, ranked by match score${withdrawnCount ? ` · ${withdrawnCount} withdrew` : ''}`}
+                {isLoading ? 'Loading applicants...' : `${totalCount} ${totalCount === 1 ? 'candidate' : 'candidates'}, ranked by match score${withdrawnCount ? ` · ${withdrawnCount} withdrew` : ''}`}
               </p>
             </div>
             <CloseButton onClick={onClose} isDarkMode={isDarkMode} />
@@ -302,11 +331,9 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
               <ul className="flex flex-col gap-3">
                 {applications.map((app) => {
                   const person = candidateDisplay(app);
-                  const score = Math.round(rankingScore(app));
+                  const score = app.match_score ? Math.round(app.match_score) : 0;
                   const analysis = analysisByCandidate[app.candidate_id] || null;
-                  const scoreChanged = Boolean(analysis) && analysis.score !== score;
-                  const details = app.applicant_details || profileApplicationDetails(app);
-                  const detailsFromProfile = !app.applicant_details && Boolean(details);
+                  const canExpand = Boolean(app.applicant_details || analysis);
                   return (
                     <li key={app.id} className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4 ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-slate-50'}`}>
                       <div className="flex min-w-0 items-center gap-3">
@@ -329,10 +356,15 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                         >
                           View profile
                         </button>
-                        <Link to={`/messages?application=${app.id}`} className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${isDarkMode ? 'border-white/10 text-slate-300 hover:bg-[#1a2636]' : 'border-slate-300 text-slate-600 hover:bg-white'}`}>
-                          Message
-                        </Link>
                         <button
+                          type="button"
+                          onClick={() => navigate(`/messages?application=${app.id}`)}
+                          className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${isDarkMode ? 'border-white/10 text-slate-300 hover:bg-[#1a2636]' : 'border-slate-300 text-slate-600 hover:bg-white'}`}
+                        >
+                          Message
+                        </button>
+                        {canExpand && (
+                          <button
                             type="button"
                             aria-expanded={expandedApplicationId === app.id}
                             onClick={() => setExpandedApplicationId((current) => current === app.id ? null : app.id)}
@@ -340,24 +372,23 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                           >
                             {expandedApplicationId === app.id ? 'Hide application' : 'View application'}
                           </button>
+                        )}
                       </div>
                       {expandedApplicationId === app.id && (
                         <section className={`basis-full rounded-xl border p-4 ${isDarkMode ? 'border-white/10 bg-[#0a121c]' : 'border-slate-200 bg-white'}`} aria-label={`Match score breakdown for ${person.name}`}>
                           {analysis ? (
                             <>
-                              {scoreChanged && (
-                                <dl className={`mb-3 grid gap-2 rounded-lg border p-3 text-xs sm:grid-cols-2 ${isDarkMode ? 'border-white/10 text-slate-300' : 'border-slate-200 text-slate-700'}`}>
-                                  <div><dt className={muted}>Score when applied (used for ranking)</dt><dd className="text-base font-bold">{score}%</dd></div>
-                                  <div><dt className={muted}>Current score (today's resume and job text)</dt><dd className="text-base font-bold">{analysis.score}%</dd></div>
-                                </dl>
-                              )}
                               <MatchAnalysis
                                 job={{ id: `app-${app.id}`, matchAnalysis: analysis }}
                                 audience="recruiter"
-                                title={scoreChanged ? `Why the current score is ${analysis.score}%` : `Why ${score}%?`}
-                                scoreLabel={scoreChanged ? 'current score' : ''}
+                                title={`Why ${score}%?`}
                                 isDarkMode={isDarkMode}
                               />
+                              {analysis.score !== score && (
+                                <p className={`mt-3 text-xs ${muted}`}>
+                                  The saved score ({score}%) was calculated when they applied. Based on their current resume and this job's current text, it would be {analysis.score}%.
+                                </p>
+                              )}
                             </>
                           ) : (
                             <p className={`text-xs ${muted}`}>
@@ -366,27 +397,21 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                           )}
                         </section>
                       )}
-                      {expandedApplicationId === app.id && !details && (
-                        <p className={`basis-full text-xs ${muted}`}>No application details were saved for this application, and the candidate's current profile could not be loaded. Use View profile to see what they have shared.</p>
-                      )}
-                      {expandedApplicationId === app.id && details && (
+                      {expandedApplicationId === app.id && app.applicant_details && (
                         <section className={`basis-full rounded-xl border p-4 text-xs ${isDarkMode ? 'border-white/10 bg-[#0a121c] text-slate-300' : 'border-slate-200 bg-white text-slate-700'}`} aria-label={`Application details for ${person.name}`}>
-                          {detailsFromProfile && (
-                            <p className={`mb-3 ${muted}`}>This application was submitted before application details were saved, so this shows the candidate's current profile.</p>
-                          )}
                           <div className="grid gap-4 sm:grid-cols-2">
                             <div>
                               <h3 className="mb-2 font-bold">Personal profile</h3>
                               <dl className="space-y-1">
                                 {[
-                                  ['Name', details.fullName],
-                                  ['Email', details.email],
-                                  ['Phone', details.phone],
-                                  ['Location', details.location],
-                                  ['Profile link', details.profileUrl],
-                                  ['Summary', details.summary],
-                                  ['Years of experience', details.yearsExperience],
-                                  ['Cover note', details.coverNote],
+                                  ['Name', app.applicant_details.fullName],
+                                  ['Email', app.applicant_details.email],
+                                  ['Phone', app.applicant_details.phone],
+                                  ['Location', app.applicant_details.location],
+                                  ['Profile link', app.applicant_details.profileUrl],
+                                  ['Summary', app.applicant_details.summary],
+                                  ['Years of experience', app.applicant_details.yearsExperience],
+                                  ['Cover note', app.applicant_details.coverNote],
                                 ].filter(([, value]) => value).map(([label, value]) => (
                                   <div key={label}><dt className="inline font-semibold">{label}: </dt><dd className="inline whitespace-pre-line break-words">{String(value)}</dd></div>
                                 ))}
@@ -395,29 +420,29 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                             <div className="space-y-3">
                               <div>
                                 <h3 className="mb-1 font-bold">Education</h3>
-                                {(details.education || []).length ? (
+                                {(app.applicant_details.education || []).length ? (
                                   <ul className="space-y-1">
-                                    {details.education.map((item, index) => <li key={index}>{[item.degreeLevel, item.fieldOfStudy, item.school, item.yearGraduated].filter(Boolean).join(' · ')}</li>)}
+                                    {app.applicant_details.education.map((item, index) => <li key={index}>{[item.degreeLevel, item.fieldOfStudy, item.school, item.yearGraduated].filter(Boolean).join(' · ')}</li>)}
                                   </ul>
                                 ) : <p className={muted}>Not provided</p>}
                               </div>
                               <div>
                                 <h3 className="mb-1 font-bold">Qualifications</h3>
-                                {(details.qualifications || []).length ? (
+                                {(app.applicant_details.qualifications || []).length ? (
                                   <ul className="space-y-1">
-                                    {details.qualifications.map((item, index) => <li key={index}>{[item.name, item.organization, item.yearObtained].filter(Boolean).join(' · ')}</li>)}
+                                    {app.applicant_details.qualifications.map((item, index) => <li key={index}>{[item.name, item.organization, item.yearObtained].filter(Boolean).join(' · ')}</li>)}
                                   </ul>
                                 ) : <p className={muted}>Not provided</p>}
                               </div>
                               <div>
                                 <h3 className="mb-1 font-bold">Skills</h3>
-                                <p>{(details.skills || []).join(', ') || 'Not provided'}</p>
+                                <p>{(app.applicant_details.skills || []).join(', ') || 'Not provided'}</p>
                               </div>
                               <div>
                                 <h3 className="mb-1 font-bold">Languages</h3>
-                                {(details.languages || []).length ? (
+                                {(app.applicant_details.languages || []).length ? (
                                   <ul className="space-y-1">
-                                    {details.languages.map((item, index) => <li key={index}>{[item.language, item.proficiency].filter(Boolean).join(' · ')}</li>)}
+                                    {app.applicant_details.languages.map((item, index) => <li key={index}>{[item.language, item.proficiency].filter(Boolean).join(' · ')}</li>)}
                                   </ul>
                                 ) : <p className={muted}>Not provided</p>}
                               </div>
@@ -430,12 +455,18 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                 })}
               </ul>
             )}
+            {hasMore && !isLoading && <button type="button" disabled={loadingMore}
+              onClick={() => loadMoreRef.current?.(applications.length)}
+              className="mt-4 w-full rounded-xl border border-[#ea6036]/40 px-4 py-2 text-sm font-semibold text-[#ea6036] hover:bg-[#ea6036]/5 disabled:opacity-50">
+              {loadingMore ? 'Loading…' : 'Load more applicants'}
+            </button>}
           </div>
         </div>
       </div>
 
       {previewCandidate && (
         <ProfileModal
+          key={previewCandidate.id}
           user={previewCandidate}
           onClose={() => setPreviewCandidate(null)}
           isDarkMode={isDarkMode}
@@ -446,6 +477,31 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
   );
 }
 
+/* ------------------------------------------------------------------ Shared: save a job (create or edit) */
+const saveJob = async ({ mode, jobId, form }) => {
+  const validationError = Object.values(validateJobFields(form)).find(Boolean);
+  if (validationError) return { success: false, message: validationError };
+  if (!form.title.trim()) return { success: false, message: 'Job title is required.' };
+  if (jobTextOnly(form.description).length > JOB_TEXT_LIMITS.description) {
+    return { success: false, message: `Description must be ${JOB_TEXT_LIMITS.description.toLocaleString()} characters or fewer.` };
+  }
+  if (jobTextOnly(form.requirements).length > JOB_TEXT_LIMITS.requirements) {
+    return { success: false, message: `Requirements must be ${JOB_TEXT_LIMITS.requirements.toLocaleString()} characters or fewer.` };
+  }
+  const salaryMin = form.salary_min === '' || form.salary_min == null ? null : Number(form.salary_min);
+  const salaryMax = form.salary_max === '' || form.salary_max == null ? null : Number(form.salary_max);
+  if ([salaryMin, salaryMax].some((value) => value !== null && (!Number.isInteger(value) || value < 0))) {
+    return { success: false, message: 'Salary must be a whole number of pesos per month.' };
+  }
+  if (salaryMin !== null && salaryMax !== null && salaryMax < salaryMin) {
+    return { success: false, message: 'Maximum salary must be at least the minimum salary.' };
+  }
+  return apiFetch(mode === 'edit' ? `/api/jobs/${jobId}` : '/api/post-job', {
+    method: mode === 'edit' ? 'PUT' : 'POST',
+    body: JSON.stringify(form),
+  });
+};
+
 const applicantCountFor = (applicants, jobId) => applicants.filter((a) => a.job_id === jobId).length;
 const topMatchFor = (applicants, jobId) => {
   const jobApps = applicants.filter((a) => a.job_id === jobId);
@@ -453,6 +509,7 @@ const topMatchFor = (applicants, jobId) => {
   return `${Math.round(Math.max(...jobApps.map((a) => a.match_score || 0)))}%`;
 };
 
+/* ------------------------------------------------------------------ Dashboard: read-only listings preview */
 function JobListingsPreview({ jobs, applicants, onManage, isDarkMode }) {
   const preview = jobs.slice(0, 5);
   return (
@@ -499,8 +556,8 @@ function JobListingsPreview({ jobs, applicants, onManage, isDarkMode }) {
   );
 }
 
+/* ------------------------------------------------------------------ Dashboard home */
 function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
-  const { saveJob } = useJobEditor();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [form, setForm] = useState(emptyJobForm);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -596,9 +653,11 @@ function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
   );
 }
 
+/* ------------------------------------------------------------------ Job Listings page: review, edit, delete */
 function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
-  const { saveJob } = useJobEditor();
   const [editingJob, setEditingJob] = useState(null);
+  const [cloningJob, setCloningJob] = useState(null);
+  const [pendingCloneId, setPendingCloneId] = useState(null);
   const [form, setForm] = useState(emptyJobForm);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState(null);
@@ -610,6 +669,10 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
     statusFilter,
     setStatusFilter,
     isLoading,
+    isLoadingMore,
+    hasMore,
+    totalCount,
+    loadMore,
     error,
     clearError,
     pendingJobIds,
@@ -619,31 +682,50 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
     reload,
   } = useJobListings({ setDashboardJobs: setJobs });
 
-  const openEdit = (job) => {
-    setForm({
+  const fillFromJob = (job) => ({
       title: job.title || '', location: job.location || '', work_type: job.work_type || 'Remote',
       employment_type: job.employment_type || 'Full-time', description: job.description || '', requirements: job.requirements || '',
       experience_level: job.experience_level || '', job_category: job.job_category || '',
       salary_min: job.salary_min ?? '', salary_max: job.salary_max ?? '',
     });
+  const openEdit = (job) => {
+    setForm(fillFromJob(job));
     setMessage(null);
     setEditingJob(job);
   };
-  const closeForm = () => { setEditingJob(null); };
+  const openClone = (job) => {
+    setForm({ ...fillFromJob(job), title: `${job.title} (copy)` });
+    setMessage(null);
+    setPendingCloneId(null);
+    setCloningJob(job);
+  };
+  const closeForm = () => { setEditingJob(null); setCloningJob(null); setPendingCloneId(null); };
 
   const handleSubmit = async (_event, attachmentState) => {
     setIsSubmitting(true);
     setMessage(null);
     try {
-      const result = await saveJob({ mode: 'edit', jobId: editingJob.id, form });
-      if (!result.success) {
-        setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
-        return false;
+      let targetJobId = editingJob?.id || pendingCloneId;
+      if (!targetJobId) {
+        const result = await saveJob({ mode: 'create', form });
+        if (!result.success) {
+          setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
+          return false;
+        }
+        targetJobId = result.data.id;
+        setPendingCloneId(targetJobId);
+        setJobs((current) => [result.data, ...current]);
+      } else if (editingJob) {
+        const result = await saveJob({ mode: 'edit', jobId: editingJob.id, form });
+        if (!result.success) {
+          setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
+          return false;
+        }
+        setJobs((current) => current.map((job) => (job.id === editingJob.id ? result.data : job)));
       }
-      setJobs((current) => current.map((job) => (job.id === editingJob.id ? result.data : job)));
 
       if (attachmentState.files.some((entry) => entry.status !== 'uploaded')) {
-        const uploadResult = await attachmentState.uploadAttachments(editingJob.id, attachmentState.files);
+        const uploadResult = await attachmentState.uploadAttachments(targetJobId, attachmentState.files);
         if (!uploadResult.success) {
           setMessage({ type: 'error', text: uploadResult.error || attachmentState.error || 'Some attachments failed to upload. Retry the failed files.' });
           return false;
@@ -651,7 +733,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
       }
 
       await reload();
-      setEditingJob(null);
+      closeForm();
       return true;
     } finally {
       setIsSubmitting(false);
@@ -689,7 +771,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
 
       <div className={`rounded-2xl border p-6 transition-colors ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-white shadow-sm'}`}>
         <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
-          <h2 className={`text-lg font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>All listings ({visibleJobs.length})</h2>
+          <h2 className={`text-lg font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>All listings ({totalCount})</h2>
           <div className={`inline-flex flex-wrap gap-1 rounded-xl p-1 ${isDarkMode ? 'bg-[#0a121c]' : 'bg-slate-100'}`} role="group" aria-label="Filter job listings">
             {JOB_STATUS_FILTERS.map((filter) => (
               <button
@@ -706,7 +788,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
         </div>
         {isLoading ? (
           <p role="status" className={`py-8 text-center text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Loading listings…</p>
-        ) : error ? (
+        ) : error && visibleJobs.length === 0 ? (
           <div className={`py-8 text-center text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
             <p>Listings could not be loaded.</p>
             <button type="button" onClick={reload} className="mt-2 font-bold text-[#ea6036] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ea6036]">Try again</button>
@@ -725,17 +807,22 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
                 isPending={pendingJobIds.includes(job.id)}
                 onReview={setReviewJob}
                 onEdit={openEdit}
+                onClone={openClone}
                 onArchive={setJobToArchive}
                 onRestore={handleRestore}
                 onToggleHiring={toggleHiring}
               />
             ))}
+            {hasMore && <button type="button" onClick={loadMore} disabled={isLoadingMore}
+              className="mx-auto mt-5 rounded-xl border border-slate-300 px-5 py-2 text-sm font-bold text-[#ea6036] disabled:opacity-50">
+              {isLoadingMore ? 'Loading…' : 'Load more listings'}
+            </button>}
           </div>
         )}
       </div>
 
-      {editingJob && (
-        <JobFormModal mode="edit" form={form} setForm={setForm} jobId={editingJob.id} recruiterId={user.id} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
+      {(editingJob || cloningJob) && (
+        <JobFormModal mode={editingJob ? 'edit' : 'create'} form={form} setForm={setForm} jobId={editingJob?.id || pendingCloneId} recruiterId={user.id} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
       )}
       {jobToArchive && (
         <ConfirmDialog
@@ -757,54 +844,51 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
 
 export default function RecruiterDashboard() {
   const navigate = useNavigate();
-  const { getCurrentUser, logoutUser } = useAuth();
-  const { listRecruiterApplicants } = useApplications();
-  const { listRecruiterActiveJobs } = useJobData();
   const [isLoading, setIsLoading] = useState(true);
-  const [isDarkMode, setIsDarkMode] = useState(false);
-  const [view, setView] = useState('home');
+  const [isDarkMode, setIsDarkMode] = useTheme();
+  const [view, setView] = useState(() => new URLSearchParams(window.location.search).get('view') === 'pipeline' ? 'pipeline' : 'home');
   const [user, setUser] = useState(null);
-  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
-
+  const [isCompanyProfileOpen, setCompanyProfileOpen] = useState(false);
+  const dashboardRequest = useRef(0);
   const [jobs, setJobs] = useState([]);
   const [applicants, setApplicants] = useState([]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('light-mode', !isDarkMode);
-  }, [isDarkMode]);
-
-  useEffect(() => {
     getCurrentUser().then((response) => {
-      if (!response.success || !response.data) {
-        navigate('/login');
-      } else if (response.data.user_metadata?.role !== 'recruiter') {
-        navigate('/candidate-dashboard');
-      } else {
-        const metadata = response.data.user_metadata || {};
-        const cleanName = (metadata.full_name || response.data.email?.split('@')[0] || 'Recruiter').trim();
-        const nameParts = cleanName.split(/\s+/);
-        const initials = nameParts.length > 1
-          ? `${nameParts[0][0] || ''}${nameParts[nameParts.length - 1][0] || ''}`.toUpperCase()
-          : cleanName.substring(0, 2).toUpperCase();
-
-        setUser({ id: response.data.id, name: cleanName, email: response.data.email, initials });
-        loadDashboardData(response.data.id);
-      }
+      if (!response.success || !response.data) { navigate('/login'); return; }
+      if (response.data.user_metadata?.role !== 'recruiter') { navigate('/candidate-dashboard'); return; }
+      const metadata = response.data.user_metadata || {};
+      const cleanName = (metadata.full_name || response.data.email?.split('@')[0] || 'Recruiter').trim();
+      const nameParts = cleanName.split(/\s+/);
+      const initials = nameParts.length > 1
+        ? `${nameParts[0][0] || ''}${nameParts[nameParts.length - 1][0] || ''}`.toUpperCase()
+        : cleanName.substring(0, 2).toUpperCase();
+      setUser({ id: response.data.id, role: 'recruiter', name: cleanName,
+        email: response.data.email, initials });
+      loadDashboardData(response.data.id);
     });
   }, [navigate]);
-
   const loadDashboardData = async (userId) => {
+    const requestId = ++dashboardRequest.current;
     setIsLoading(true);
-
-    const { data: fetchedJobs } = await listRecruiterActiveJobs(userId);
-    if (fetchedJobs) setJobs(fetchedJobs);
-
-    const { data: fetchedApps, error: appsError } = await listRecruiterApplicants(userId);
-
-    if (appsError) console.error('Supabase Query Error:', appsError.message);
-    else if (fetchedApps) setApplicants(fetchedApps.filter((app) => app.status !== 'Withdrawn'));
-
-    setIsLoading(false);
+    try {
+      const [jobResult, applicationResult] = await Promise.all([
+        supabase.from('job_postings').select('*').eq('recruiter_id', userId)
+          .eq('is_archived', false).order('created_at', { ascending: false }),
+        supabase.from('applications').select(APPLICATION_SELECT)
+          .eq('job_postings.recruiter_id', userId)
+          .order('match_score', { ascending: false }),
+      ]);
+      if (requestId !== dashboardRequest.current) return;
+      if (jobResult.error) throw jobResult.error;
+      if (applicationResult.error) throw applicationResult.error;
+      setJobs(jobResult.data || []);
+      setApplicants((applicationResult.data || []).filter((app) => app.status !== 'Withdrawn'));
+    } catch (error) {
+      if (requestId === dashboardRequest.current) console.error('Recruiter dashboard load error:', error);
+    } finally {
+      if (requestId === dashboardRequest.current) setIsLoading(false);
+    }
   };
 
   const handleLogout = async () => {
@@ -819,13 +903,17 @@ export default function RecruiterDashboard() {
           <circle className="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
           <path className="opacity-100" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
-        <p className={`text-sm font-medium animate-pulse ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Loading workspace...</p>
+        <p className={`text-sm font-medium animate-pulse ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Loading dashboard...</p>
       </div>
     );
   }
 
   const content = view === 'locations'
-    ? <Suspense fallback={<p className="text-sm">Loading map…</p>}><LocationAnalyticsPage user={user} isDarkMode={isDarkMode} /></Suspense>
+    ? (
+      <Suspense fallback={<p className={`text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Loading map…</p>}>
+        <LocationAnalyticsPage user={user} isDarkMode={isDarkMode} />
+      </Suspense>
+    )
     : view === 'pipeline'
     ? <PipelinePage user={user} isDarkMode={isDarkMode} />
     : view === 'jobs'
@@ -838,7 +926,7 @@ export default function RecruiterDashboard() {
         user={user}
         isDarkMode={isDarkMode}
         toggleTheme={() => setIsDarkMode(!isDarkMode)}
-        openProfile={() => setIsProfileModalOpen(true)}
+        openProfile={() => setCompanyProfileOpen(true)}
         logout={handleLogout}
         onNotificationSelect={() => setView('pipeline')}
         onHome={() => { setView('home'); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
@@ -849,14 +937,8 @@ export default function RecruiterDashboard() {
           {content}
         </main>
       </div>
-
-      {isProfileModalOpen && (
-        <CompanyProfileModal
-          user={user}
-          isDarkMode={isDarkMode}
-          onClose={() => setIsProfileModalOpen(false)}
-        />
-      )}
+      {isCompanyProfileOpen && <CompanyProfileModal user={user} isDarkMode={isDarkMode}
+        onClose={() => setCompanyProfileOpen(false)} />}
     </div>
   );
 }

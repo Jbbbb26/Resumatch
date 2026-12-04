@@ -12,18 +12,20 @@ src/
   App.jsx, main.jsx, index.css
   presentation/
     pages/                 Full pages: Login, Signup, CandidateDashboard, RecruiterDashboard,
-                           JobDetailsPage, CompanyProfilePage, PipelinePage, LegalPage
+                           JobDetailsPage, CompanyProfilePage, PipelinePage, MessagesPage,
+                           LocationAnalyticsPage, LegalPage
     components/            Reusable UI: modals, TopHeader, NotificationBell, ShareButton,
-                           GuestHeader, SignInPrompt, ...
+                           GuestHeader, SignInPrompt, LocationHeatmap, ...
       pipeline/            Pipeline board, columns, cards, drawer and dialogs
-  hooks/                   Data hooks: useJobs, useApplyToJob, usePipeline,
-                           useNotifications, ...
+  hooks/                   Data hooks: useJobs, useApplyToJob, usePipeline, useMessages,
+                           useNotifications, useApplicantLocations, ...
   data/                    Shared constants and data: jobOptions, pipelineStages,
-                           applicationForm, jobAttachments
+                           applicationForm, jobAttachments, phLocations
     services/              Supabase / API helpers and logic: authService, apiClient,
-                           matchAnalysis, matchScoring, jobText, companyMedia, publicData, returnPath
+                           matchScoring, jobText, companyMedia, publicData, returnPath
 supabaseClient.js          Supabase client for the browser
 server.js                  Express API (deployed to Railway)
+matchAnalysis.js           Per-requirement match scoring (Gemini embeddings)
 loginLimiter.js            Sign-in attempt limits
 resumeParser.js            Resume reading with Gemini
 supabase/                  Migrations, Edge Functions and setup guide (supabase/README.md)
@@ -31,8 +33,8 @@ scripts/                   One-off maintenance scripts
 tests/                     Node tests (npm test)
 ```
 
-The server imports `src/data/jobOptions.js` and `src/data/services/matchAnalysis.js`,
-so job options and per-requirement matching share the same source across the app and API.
+The server imports `src/data/jobOptions.js`, so the job options stay the same in the
+browser and the API.
 
 ## Commands
 
@@ -43,7 +45,7 @@ so job options and per-requirement matching share the same source across the app
 | `npm start` | Start the API (`node server.js`) |
 | `npm test` | Run the tests |
 
-Environment variables: set them in `.env` (one file at the repo root for both
+Environment variables: copy `.env.example` to `.env` (one file at the repo root for both
 the frontend and the API). Supabase setup: see `supabase/README.md`.
 
 For Gemini, configure `GEMINI_API_KEY` and optionally `RESUMATCH_1` through

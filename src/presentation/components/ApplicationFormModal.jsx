@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAuth } from '../../hooks/useAuth';
-import { useProfileData } from '../../hooks/useProfileData';
+import { supabase } from '../../../supabaseClient.js';
 import { createApplicationForm } from '../../data/applicationForm';
+import { validateEmail, validateLocation, validateName, validatePhone, validateWebUrl } from '../../data/validation';
 
 const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
-const emailLooksValid = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || ''));
-const phoneLooksValid = (value) => /^\+?[0-9\s().-]{7,20}$/.test(String(value || '').trim());
 
 function buildApplicationSnapshot(profile, authUser, resumeFile) {
   const resumeData = profile?.resume_data && typeof profile.resume_data === 'object'
@@ -13,6 +11,7 @@ function buildApplicationSnapshot(profile, authUser, resumeFile) {
   const populatedProfile = {
     ...profile,
     email: authUser?.email || profile?.email || '',
+    // The parsed resume may have skills even if the top-level skills column is empty.
     skills: Array.isArray(profile?.skills) && profile.skills.length ? profile.skills : (resumeData.skills || []),
     education: Array.isArray(profile?.education) && profile.education.length ? profile.education : (resumeData.education || []),
   };
@@ -28,20 +27,24 @@ function buildApplicationSnapshot(profile, authUser, resumeFile) {
     education,
     languages: (base.languages || []).filter((entry) => hasText(String(entry.language || ''))),
     qualifications: (base.qualifications || []).filter((entry) => hasText(String(entry.name || ''))),
+    // Preserve all parsed experience in the saved applicant_details JSON snapshot.
     experience: Array.isArray(resumeData.experience) ? resumeData.experience : [],
+    // The resume is referenced in Storage, not duplicated or re-uploaded.
     resumeBucket: resumeFile ? 'resumes' : null,
     resumeFilePath: resumeFile?.name || null,
-    resumeFileName: resumeFile?.name || null,
+    resumeFileName: resumeFile ? (resumeData.originalFileName || resumeFile.name || null) : null,
+    resumeFileUrl: resumeFile?.existingUrl || null,
   };
 }
 
 function getMissingInformation(details) {
   const missing = [];
-  if (!hasText(details.fullName)) missing.push('Full name');
-  if (!emailLooksValid(details.email)) missing.push('Valid email');
-  if (!phoneLooksValid(details.phone)) missing.push('Valid phone number');
-  if (!hasText(details.location)) missing.push('Location');
-  if (!details.resumeFilePath) missing.push('Uploaded resume');
+  if (validateName(details.fullName)) missing.push('Full name');
+  if (validateEmail(details.email)) missing.push('Valid email');
+  if (validatePhone(details.phone)) missing.push('Valid phone number');
+  if (validateLocation(details.location, 'Location')) missing.push('Location');
+  if (validateWebUrl(details.profileUrl, 'Portfolio URL')) missing.push('Valid portfolio URL');
+  if (!details.resumeFilePath && !details.resumeFileUrl) missing.push('Uploaded resume');
   if (!details.education?.some((entry) => hasText(String(entry.school || '')) &&
     (hasText(String(entry.degreeLevel || '')) || hasText(String(entry.fieldOfStudy || ''))))) {
     missing.push('Education');
@@ -58,9 +61,12 @@ function CheckIcon({ good }) {
   );
 }
 
+/**
+ * Quick Apply: read the candidate's latest saved profile and resume, then let them
+ * explicitly confirm before using the existing apply_to_job RPC through onSubmit.
+ * This replaces the long repeat-entry form, not the Supabase submission logic.
+ */
 export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, submitError, onSubmit, onClose, onEditProfile }) {
-  const { getAuthUser } = useAuth();
-  const { getCandidateProfileFields, listResumeFiles } = useProfileData();
   const [snapshot, setSnapshot] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -78,28 +84,35 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
     setLocalError('');
     setConsent(false);
     try {
-      const { data: auth, error: authError } = await getAuthUser();
+      const { data: auth, error: authError } = await supabase.auth.getUser();
       if (authError) throw authError;
       const authUser = auth?.user;
       if (!authUser) throw new Error('Sign in to continue your application.');
 
-      const { data: freshProfile, error: profileError } = await getCandidateProfileFields(authUser.id);
+      const { data: freshProfile, error: profileError } = await supabase
+        .from('candidate_profiles')
+        .select('*')
+        .eq('id', authUser.id)
+        .maybeSingle();
       if (profileError) throw profileError;
 
-      const { data: objects, error: storageError } = await listResumeFiles(`${authUser.id}-resume.`);
+      const { data: objects, error: storageError } = await supabase.storage
+        .from('resumes').list('', { search: `${authUser.id}-resume.` });
       if (storageError) throw new Error(`Could not check the uploaded resume: ${storageError.message}`);
       const uploaded = (objects || [])
         .filter((file) => file.name?.startsWith(`${authUser.id}-resume.`))
         .sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0))[0];
-      // Only the private file path is saved; links are signed when someone opens the resume.
-      setSnapshot(buildApplicationSnapshot(freshProfile || profile || {}, authUser, uploaded || null));
+      // Some existing candidate records store a reference directly on the profile.
+      const savedResumeUrl = freshProfile?.resumeFileUrl || freshProfile?.resume_file_url;
+      const resumeFile = uploaded || (hasText(savedResumeUrl) ? { existingUrl: savedResumeUrl } : null);
+      setSnapshot(buildApplicationSnapshot(freshProfile || profile || {}, authUser, resumeFile));
     } catch (error) {
       setLoadError(error?.message || 'Could not retrieve your saved candidate information.');
       setSnapshot(null);
     } finally {
       setIsLoading(false);
     }
-  }, [getAuthUser, getCandidateProfileFields, listResumeFiles, profile]);
+  }, [profile]);
 
   useEffect(() => { loadApplicant(); }, [loadApplicant]);
 
@@ -125,10 +138,10 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
   const missing = useMemo(() => snapshot ? getMissingInformation(snapshot) : [], [snapshot]);
   const ready = Boolean(snapshot && !isLoading && !loadError && missing.length === 0);
   const details = [
-    { label: 'Personal information', complete: !!snapshot && !missing.some((item) => ['Full name', 'Valid email', 'Valid phone number', 'Location'].includes(item)),
+    { label: 'Personal information', complete: !!snapshot && !missing.some((item) => ['Full name', 'Valid email', 'Valid phone number', 'Location', 'Valid portfolio URL'].includes(item)),
       detail: snapshot ? `${snapshot.fullName || 'Name missing'} · ${snapshot.email || 'Email missing'}` : 'Not loaded' },
-    { label: 'Uploaded resume', complete: !!snapshot?.resumeFilePath,
-      detail: snapshot?.resumeFileName || 'No resume found' },
+    { label: 'Uploaded resume', complete: !!(snapshot?.resumeFilePath || snapshot?.resumeFileUrl),
+      detail: snapshot?.resumeFileName || (snapshot?.resumeFileUrl ? 'Saved resume link' : 'No resume found') },
     { label: 'Education', complete: !!snapshot && !missing.includes('Education'),
       detail: snapshot?.education?.length ? `${snapshot.education.length} education entry/entries` : 'No education found' },
     { label: 'Skills', complete: !!snapshot?.skills?.length,
@@ -154,6 +167,7 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
     if (onEditProfile) {
       onEditProfile();
     } else {
+      // Standalone Job Details page: return to the Candidate Dashboard and open profile.
       window.location.assign('/candidate-dashboard#edit-profile');
     }
   };

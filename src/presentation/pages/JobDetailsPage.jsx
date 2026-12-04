@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useAuth } from '../../hooks/useAuth';
-import { useProfileData } from '../../hooks/useProfileData';
-import { useApplications } from '../../hooks/useApplications';
-import { useJobData } from '../../hooks/useJobData';
+import { supabase } from '../../../supabaseClient.js';
+import { getCurrentUser, logoutUser } from '../../data/services/authService';
 import { useJob } from '../../hooks/useJobs';
 import { useJobAttachments } from '../../hooks/useJobAttachments';
 import { useApplyToJob } from '../../hooks/useApplyToJob';
@@ -18,25 +16,23 @@ import { formatSalary } from '../../data/jobOptions';
 import { ShareButton, jobShareUrl } from '../components/ShareButton';
 import { GuestHeader } from '../components/GuestHeader';
 import { SignInPrompt } from '../components/SignInPrompt';
+import { fetchPublicJob } from '../../data/services/publicData';
+import { useTheme } from '../../hooks/useTheme';
 
-const isDarkDefault = () => !document.documentElement.classList.contains('light-mode');
 
 export default function JobDetailsPage() {
   const { jobId } = useParams();
   const navigate = useNavigate();
-  const { getCurrentUser, logoutUser } = useAuth();
-  const { getCandidateProfileFields } = useProfileData();
-  const { getApplicationForJob } = useApplications();
-  const { fetchPublicJob } = useJobData();
   const [user, setUser] = useState(null);
+  // 'loading' | 'candidate' (full page) | 'guest' (signed out) | 'recruiter' (read-only)
   const [viewer, setViewer] = useState('loading');
-  const [headerUser, setHeaderUser] = useState(null);
+  const [headerUser, setHeaderUser] = useState(null); // recruiter shown in the header
   const [publicJob, setPublicJob] = useState(null);
   const [publicLoading, setPublicLoading] = useState(false);
   const [publicError, setPublicError] = useState('');
-  const [prompt, setPrompt] = useState(null);
+  const [prompt, setPrompt] = useState(null); // sign-in prompt for guests: { title, message }
   const [profile, setProfile] = useState(null);
-  const [isDarkMode, setIsDarkMode] = useState(isDarkDefault);
+  const [isDarkMode, setIsDarkMode] = useTheme();
   const [authLoading, setAuthLoading] = useState(true);
   const [isApplicationOpen, setApplicationOpen] = useState(false);
   const [application, setApplication] = useState(null);
@@ -64,22 +60,20 @@ export default function JobDetailsPage() {
   });
 
   useEffect(() => {
-    document.documentElement.classList.toggle('light-mode', !isDarkMode);
-  }, [isDarkMode]);
-
-  useEffect(() => {
     let cancelled = false;
     const loadCandidate = async () => {
       try {
         const response = await getCurrentUser();
         if (!response.success || !response.data) {
-          if (!cancelled) { setIsDarkMode(false); setViewer('guest'); }
+          // Signed out (e.g. opened a shared link): show the public view of the job, in light mode.
+          if (!cancelled) setViewer('guest');
           return;
         }
         const role = response.data.user_metadata?.role;
         if (role !== 'job_seeker') {
           if (cancelled) return;
           if (role === 'recruiter') {
+            // Recruiters can open shared job links too, read-only.
             const name = response.data.user_metadata?.full_name || response.data.email?.split('@')[0] || 'Recruiter';
             setHeaderUser({ id: response.data.id, name, email: response.data.email, initials: name.slice(0, 2).toUpperCase(), role });
             setViewer('recruiter');
@@ -96,7 +90,7 @@ export default function JobDetailsPage() {
           email: response.data.email,
           initials: (response.data.user_metadata?.full_name || 'Candidate').slice(0, 2).toUpperCase(),
         });
-        const { data, error } = await getCandidateProfileFields(response.data.id);
+        const { data, error } = await supabase.from('candidate_profiles').select('*').eq('id', response.data.id).maybeSingle();
         if (error) throw error;
         if (!cancelled) setProfile(data);
       } catch (loadError) {
@@ -112,6 +106,7 @@ export default function JobDetailsPage() {
     return () => { cancelled = true; };
   }, [navigate]);
 
+  // Guests and recruiters get the public, display-only version of the job.
   useEffect(() => {
     if (viewer !== 'guest' && viewer !== 'recruiter') return undefined;
     let cancelled = false;
@@ -130,7 +125,11 @@ export default function JobDetailsPage() {
     const loadActions = async () => {
       setApplicationLoading(true);
       setActionError('');
-      const applicationResult = await getApplicationForJob(user.id, job.id);
+      const applicationResult = await supabase.from('applications')
+        .select('id,status,status_updated_at,applied_at')
+        .eq('candidate_id', user.id)
+        .eq('job_id', job.id)
+        .maybeSingle();
       if (cancelled) return;
       if (applicationResult.error) {
         setActionError(applicationResult.error.message || 'Could not load application status.');
@@ -179,7 +178,7 @@ export default function JobDetailsPage() {
 
   const appState = (() => {
     if (!application) return 'new';
-    if (application.status === 'Withdrawn') return 'reapply';
+    if (application.status === 'Withdrawn') return 'reapply'; // no cooldown after withdrawing
     if (application.status !== 'Rejected') return 'applied';
     const base = new Date(application.statusUpdatedAt || application.appliedAt);
     return Date.now() - base.getTime() >= 30 * 24 * 60 * 60 * 1000 ? 'reapply' : 'cooldown';

@@ -31,13 +31,9 @@ export function useApplicantLocations(recruiterId) {
         .filter((application) => application.status !== 'Withdrawn')
         .map((application) => {
           // The location the candidate gave on the application, else their profile.
-          const profile = Array.isArray(application.candidate_profiles) ? application.candidate_profiles[0] : application.candidate_profiles;
-          const rawLocation = String(application.applicant_details?.location || profile?.location || '').trim();
-          const name = String(application.applicant_details?.fullName || [profile?.firstName, profile?.lastName].filter(Boolean).join(' ') || profile?.email?.split('@')[0] || 'Candidate').trim();
+          const rawLocation = String(application.applicant_details?.location || application.candidate_profiles?.location || '').trim();
           return {
             id: application.id,
-            name,
-            email: profile?.email || application.applicant_details?.email || '',
             jobId: application.job_id,
             jobTitle: application.job_postings?.title || 'Job',
             stage: normalizePipelineStage(application),
@@ -96,9 +92,7 @@ export function useLocationGroups(applicants, { jobId, stage, days, groupBy }) {
     for (const applicant of filtered) {
       if (!applicant.place) {
         const label = applicant.rawLocation || 'No location given';
-        const entry = unmapped.get(label) || { label, applicants: [] };
-        entry.applicants.push(applicant);
-        unmapped.set(label, entry);
+        unmapped.set(label, (unmapped.get(label) || 0) + 1);
         continue;
       }
       const info = groupOf(applicant.place, groupBy);
@@ -113,7 +107,7 @@ export function useLocationGroups(applicants, { jobId, stage, days, groupBy }) {
     const mapped = sorted.reduce((sum, group) => sum + group.count, 0);
     return {
       groups: sorted.map((group) => ({ ...group, share: filtered.length ? group.count / filtered.length : 0 })),
-      unmapped: [...unmapped.values()].map((entry) => ({ ...entry, count: entry.applicants.length })).sort((a, b) => b.count - a.count),
+      unmapped: [...unmapped.entries()].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count),
       total: filtered.length,
       mapped,
     };

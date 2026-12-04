@@ -1,0 +1,47 @@
+{
+  "experience": [
+    {
+      "title": "Junior Software Developer",
+      "company": "Northstar Digital Solutions",
+      "startDate": "2024",
+      "endDate": "2026",
+      "responsibilities": [
+        "Built accessible React screens for an applicant tracking product used by hiring teams.",
+        "Developed Node.js REST APIs and PostgreSQL queries for search and profiles.",
+        "Added Jest tests and reviewed pull requests through Git."
+      ]
+    },
+    {
+      "title": "Web Development Intern",
+      "company": "Cedar Labs",
+      "startDate": "2023",
+      "endDate": "2023",
+      "responsibilities": [
+        "Implemented responsive HTML, CSS, and JavaScript components.",
+        "Documented API behavior and fixed interface bugs with the engineering team."
+      ]
+    }
+  ],
+  "education": [
+    {
+      "degree": "Bachelor of Science in Computer Science",
+      "school": "Metro Manila Technical College",
+      "year": "2020-2024"
+    }
+  ],
+  "skills": [
+    "JavaScript",
+    "React",
+    "Node.js",
+    "PostgreSQL",
+    "REST APIs",
+    "Git",
+    "Jest",
+    "HTML",
+    "CSS"
+  ],
+  "originalFileName": "parser-test-resume.pdf",
+  "phone": "+63 917 000 1234",
+  "location": "Quezon City, Metro Manila",
+  "embeddingDimensions": 3072
+}

@@ -8,6 +8,7 @@ export function ConfirmDialog({
   workingLabel = 'Archiving…',
   isDarkMode,
   isWorking = false,
+  tone = 'danger',
   onConfirm,
   onCancel,
 }) {
@@ -22,6 +23,7 @@ export function ConfirmDialog({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isWorking, onCancel]);
 
+  // Rendered into <body> so it always covers the page, even when opened from the sticky header.
   return createPortal(
     <div className="fixed inset-0 z-[80] flex items-center justify-center p-4" role="presentation">
       <button
@@ -53,7 +55,7 @@ export function ConfirmDialog({
             type="button"
             onClick={onConfirm}
             disabled={isWorking}
-            className={`rounded-xl border px-4 py-2 text-sm font-bold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500 disabled:cursor-wait disabled:opacity-60 ${isDarkMode ? 'border-red-900/50 bg-red-900/20 text-red-300 hover:bg-red-900/30' : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'}`}
+            className={`rounded-xl border px-4 py-2 text-sm font-bold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait disabled:opacity-60 ${tone === 'primary' ? 'border-[#ea6036] bg-[#ea6036] text-white hover:bg-[#d8552e] focus-visible:outline-[#ea6036]' : isDarkMode ? 'border-red-900/50 bg-red-900/20 text-red-300 hover:bg-red-900/30 focus-visible:outline-red-500' : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100 focus-visible:outline-red-500'}`}
           >
             {isWorking ? workingLabel : confirmLabel}
           </button>

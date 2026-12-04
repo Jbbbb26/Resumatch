@@ -1,0 +1,26 @@
+{
+  "phone": "+63 917 000 1234",
+  "location": "Quezon City, Metro Manila",
+  "skills": ["JavaScript", "React", "Node.js", "PostgreSQL", "REST APIs", "Git", "Jest", "HTML", "CSS"],
+  "experience": [
+    {
+      "title": "Junior Software Developer",
+      "company": "Northstar Digital Solutions",
+      "startDate": "2024",
+      "endDate": "2026"
+    },
+    {
+      "title": "Web Development Intern",
+      "company": "Cedar Labs",
+      "startDate": "2023",
+      "endDate": "2023"
+    }
+  ],
+  "education": [
+    {
+      "degree": "Bachelor of Science in Computer Science",
+      "school": "Metro Manila Technical College",
+      "year": "2020-2024"
+    }
+  ]
+}

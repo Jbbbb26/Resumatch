@@ -4,6 +4,8 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/jobs/:id", "destination": "/api/share-meta?kind=job&id=:id" },
+    { "source": "/companies/:id", "destination": "/api/share-meta?kind=company&id=:id" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

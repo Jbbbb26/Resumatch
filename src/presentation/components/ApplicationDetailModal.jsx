@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useApplications } from '../../hooks/useApplications';
-import { useJobData } from '../../hooks/useJobData';
+import { supabase } from '../../../supabaseClient.js';
+import { fetchPublicEmployers } from '../../data/services/publicData.js';
 
 const STEPS = ['Applied', 'Screening', 'Interview', 'Offer', 'Hired'];
 const REAPPLY_COOLDOWN_DAYS = 30;
@@ -10,6 +10,7 @@ const WITHDRAWABLE = ['Applied', 'Screening', 'Interview'];
 const formatDate = (value, options) => (value ? new Date(value).toLocaleString(undefined, options) : '');
 const isUrl = (value) => /^https?:\/\//i.test(String(value || '').trim());
 
+// Google Calendar "add event" link for the interview (1 hour by default).
 function calendarLink({ title, start, details, location }) {
   const fmt = (date) => date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
   const begin = new Date(start);
@@ -18,9 +19,13 @@ function calendarLink({ title, start, details, location }) {
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
+/**
+ * Candidate view of one application: where it stands, interview details,
+ * and any feedback from the recruiter. Opened from notifications and the
+ * application history.
+ */
+// onChanged(): called after the candidate withdraws, so the page can refresh its lists.
 export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onChanged }) {
-  const { getApplicationDetail, subscribeToApplicationUpdates, withdrawApplication } = useApplications();
-  const { getCompanyName } = useJobData();
   const [application, setApplication] = useState(null);
   const [companyName, setCompanyName] = useState('');
   const [isLoading, setIsLoading] = useState(true);
@@ -42,7 +47,11 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
     const load = async () => {
       setIsLoading(true);
       setError('');
-      const { data, error: loadError } = await getApplicationDetail(applicationId);
+      const { data, error: loadError } = await supabase
+        .from('applications')
+        .select('id, job_id, status, applied_at, status_updated_at, withdrawn_at, interview_at, interview_mode, interview_location, interview_notes, candidate_feedback, job_postings(id, title, location, work_type, recruiter_id)')
+        .eq('id', applicationId)
+        .maybeSingle();
       if (cancelled) return;
       if (loadError || !data) {
         setError(loadError?.message || 'This application could not be found.');
@@ -52,15 +61,19 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
       setApplication(data);
       const recruiterId = data.job_postings?.recruiter_id;
       if (recruiterId) {
-        const { data: employer } = await getCompanyName(recruiterId);
+        const [employer] = await fetchPublicEmployers([recruiterId]);
         if (!cancelled) setCompanyName(employer?.companyName || '');
       }
       setIsLoading(false);
     };
     load();
-    const unsubscribe = subscribeToApplicationUpdates(applicationId, () => load());
-    return () => { cancelled = true; unsubscribe(); };
-  }, [applicationId, getApplicationDetail, getCompanyName, subscribeToApplicationUpdates]);
+    // Stay current if the recruiter changes something while this is open.
+    const channel = supabase
+      .channel(`application-detail-${applicationId}`)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'applications', filter: `id=eq.${applicationId}` }, () => load())
+      .subscribe();
+    return () => { cancelled = true; supabase.removeChannel(channel); };
+  }, [applicationId]);
 
   const heading = isDarkMode ? 'text-white' : 'text-slate-900';
   const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500';
@@ -76,7 +89,7 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
   const withdraw = async () => {
     setIsWithdrawing(true);
     setWithdrawError('');
-    const { data, error: rpcError } = await withdrawApplication(applicationId);
+    const { data, error: rpcError } = await supabase.rpc('withdraw_application', { p_application_id: applicationId });
     setIsWithdrawing(false);
     if (rpcError) {
       setWithdrawError(rpcError.message || 'Could not withdraw this application.');
@@ -119,6 +132,7 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
             <div className="space-y-3">{[0, 1].map((i) => <div key={i} className={`h-20 animate-pulse rounded-xl ${isDarkMode ? 'bg-[#121b27]' : 'bg-slate-100'}`} />)}</div>
           ) : (
             <>
+              {/* Progress */}
               {isWithdrawn ? (
                 <div className={`rounded-xl border p-4 ${card}`}>
                   <p className={`text-sm font-bold ${heading}`}>You withdrew this application</p>
@@ -145,6 +159,7 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
                 </ol>
               )}
 
+              {/* Interview */}
               {status === 'Interview' && (
                 <div className={`rounded-xl border p-4 ${card}`}>
                   <h3 className={`text-sm font-bold ${heading}`}>{interviewPast ? 'Your interview' : 'Your upcoming interview'}</h3>
@@ -182,6 +197,7 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
                 </div>
               )}
 
+              {/* Rejection feedback */}
               {isRejected && (
                 <div className={`rounded-xl border p-4 ${card}`}>
                   <h3 className={`text-sm font-bold ${heading}`}>Feedback from the recruiter</h3>
@@ -203,45 +219,43 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
               {status === 'Offer' && <p className={`text-sm ${heading}`}>Congratulations, you have an offer for this position. The recruiter will contact you with the details.</p>}
               {status === 'Hired' && <p className={`text-sm ${heading}`}>Congratulations, you've been hired for this position!</p>}
 
-              {canWithdraw && (
-                <div className={`border-t pt-4 ${isDarkMode ? 'border-white/10' : 'border-slate-200'}`}>
-                  {!confirmingWithdraw ? (
-                    <button type="button" onClick={() => { setConfirmingWithdraw(true); setWithdrawError(''); }}
-                      className={`rounded-xl border px-4 py-2 text-sm font-bold ${isDarkMode ? 'border-red-900/60 text-red-300 hover:bg-red-950/30' : 'border-red-200 text-red-600 hover:bg-red-50'}`}>
-                      Withdraw application
-                    </button>
-                  ) : (
-                    <div role="alertdialog" aria-labelledby="withdraw-confirm-title" className={`rounded-xl border p-4 ${isDarkMode ? 'border-red-900/60 bg-red-950/20' : 'border-red-200 bg-red-50'}`}>
-                      <p id="withdraw-confirm-title" className={`text-sm font-bold ${isDarkMode ? 'text-red-200' : 'text-red-700'}`}>Withdraw your application for {title}?</p>
-                      <p className={`mt-1 text-xs ${isDarkMode ? 'text-red-200/80' : 'text-red-700/80'}`}>
-                        The recruiter will be notified and you'll be removed from their hiring pipeline{status === 'Interview' ? ', including your scheduled interview' : ''}. You can apply again later if the job is still open.
-                      </p>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <button type="button" onClick={withdraw} disabled={isWithdrawing} className="rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-60">
-                          {isWithdrawing ? 'Withdrawing…' : 'Yes, withdraw'}
-                        </button>
-                        <button type="button" onClick={() => setConfirmingWithdraw(false)} disabled={isWithdrawing} className={`rounded-xl border px-4 py-2 text-sm font-bold ${isDarkMode ? 'border-white/10 text-slate-300 hover:bg-white/5' : 'border-slate-300 text-slate-600 hover:bg-white'}`}>
-                          Keep application
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {withdrawError && <p role="alert" className="mt-2 text-sm text-red-500">{withdrawError}</p>}
-                </div>
-              )}
               {['Offer', 'Hired'].includes(status) && (
                 <p className={`text-xs ${muted}`}>To decline at this stage, please contact the recruiter directly.</p>
               )}
 
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-                <Link to={`/messages?application=${application.id}`} className="inline-flex rounded-xl bg-[#ea6036] px-4 py-2 text-sm font-bold text-white hover:bg-[#d8552e]">
-                  Message recruiter
-                </Link>
-                {job?.id && (
-                  <Link to={`/candidate-dashboard/jobs/${job.id}`} target="_blank" rel="noopener noreferrer" className="inline-flex text-sm font-semibold text-[#ea6036] hover:underline">
-                    View job posting
+              <div className={`border-t pt-4 ${isDarkMode ? 'border-white/10' : 'border-slate-200'}`}>
+                <div className={`grid grid-cols-1 gap-2.5 ${canWithdraw && job?.id ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                  <Link to={`/messages?application=${application.id}`} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#ea6036] px-3 text-center text-sm font-bold text-white hover:bg-[#d8552e]">
+                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h8M8 14h5m-9 6l3.2-2.4A2 2 0 018.4 17H19a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v14z" /></svg>
+                    Message recruiter
                   </Link>
+                  {job?.id && (
+                    <Link to={`/candidate-dashboard/jobs/${job.id}`} target="_blank" rel="noopener noreferrer" className={`inline-flex min-h-11 items-center justify-center rounded-xl border px-3 text-center text-sm font-bold ${isDarkMode ? 'border-white/10 text-slate-200 hover:bg-white/5' : 'border-slate-200 text-[#ea6036] hover:bg-orange-50'}`}>
+                      View job posting
+                    </Link>
+                  )}
+                  {canWithdraw && <button type="button" onClick={() => { setConfirmingWithdraw(true); setWithdrawError(''); }}
+                    className={`inline-flex min-h-11 items-center justify-center rounded-xl border px-3 text-center text-sm font-bold ${isDarkMode ? 'border-red-900/60 text-red-300 hover:bg-red-950/30' : 'border-red-200 text-red-600 hover:bg-red-50'}`}>
+                    Withdraw application
+                  </button>}
+                </div>
+                {canWithdraw && confirmingWithdraw && (
+                  <div role="alertdialog" aria-labelledby="withdraw-confirm-title" className={`mt-4 rounded-xl border p-4 ${isDarkMode ? 'border-red-900/60 bg-red-950/20' : 'border-red-200 bg-red-50'}`}>
+                    <p id="withdraw-confirm-title" className={`text-sm font-bold ${isDarkMode ? 'text-red-200' : 'text-red-700'}`}>Withdraw your application for {title}?</p>
+                    <p className={`mt-1 text-xs ${isDarkMode ? 'text-red-200/80' : 'text-red-700/80'}`}>
+                      The recruiter will be notified and you'll be removed from their hiring pipeline{status === 'Interview' ? ', including your scheduled interview' : ''}. You can apply again later if the job is still open.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button type="button" onClick={withdraw} disabled={isWithdrawing} className="rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-60">
+                        {isWithdrawing ? 'Withdrawing…' : 'Yes, withdraw'}
+                      </button>
+                      <button type="button" onClick={() => setConfirmingWithdraw(false)} disabled={isWithdrawing} className={`rounded-xl border px-4 py-2 text-sm font-bold ${isDarkMode ? 'border-white/10 text-slate-300 hover:bg-white/5' : 'border-slate-300 text-slate-600 hover:bg-white'}`}>
+                        Keep application
+                      </button>
+                    </div>
+                  </div>
                 )}
+                {canWithdraw && withdrawError && <p role="alert" className="mt-2 text-sm text-red-500">{withdrawError}</p>}
               </div>
             </>
           )}

@@ -26,3 +26,6 @@ dist-ssr
 .env
 .env.*
 !.env.example
+
+# Supabase CLI generated state
+supabase/.temp/

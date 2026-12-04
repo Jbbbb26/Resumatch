@@ -1,4 +1,11 @@
+// POST /api/login with sign-in attempt limits (see the login_attempt_limits migration).
+//
+//   * 5 wrong passwords for one email in 15 minutes -> cooldown (5, 15, 30, then 60 min)
+//   * 20 wrong passwords from one IP address in 15 minutes -> cooldown (stops trying many emails)
+//   * Messages never reveal whether an email has an account.
+
 import { createHmac } from 'node:crypto';
+import { validateEmail } from './src/data/validation.js';
 
 export const LOGIN_LIMITS = Object.freeze({
   emailMaxAttempts: 5,
@@ -21,6 +28,12 @@ const lockedResponse = (res, seconds) => {
   });
 };
 
+/**
+ * @param {object} deps
+ * @param {object} deps.supabase          service-role client (calls the limiter functions)
+ * @param {() => object} deps.createAuthClient  returns a fresh client with no stored session
+ * @param {string} deps.secret            used to hash emails/IPs before storing them
+ */
 export function createLoginHandler({ supabase, createAuthClient, secret, limits = LOGIN_LIMITS }) {
   const keyFor = (kind, value) => `${kind}:${createHmac('sha256', secret).update(String(value)).digest('hex')}`;
 
@@ -39,6 +52,10 @@ export function createLoginHandler({ supabase, createAuthClient, secret, limits 
     if (!email || !password) {
       return res.status(400).json({ success: false, message: 'Enter your email and password.' });
     }
+    const emailError = validateEmail(email);
+    if (emailError || password.length > 1024) {
+      return res.status(400).json({ success: false, message: emailError || 'Password is too long.' });
+    }
 
     const emailKey = keyFor('email', email);
     const ipKey = keyFor('ip', req.ip || 'unknown');
@@ -52,6 +69,7 @@ export function createLoginHandler({ supabase, createAuthClient, secret, limits 
 
       if (signInError) {
         const wrongCredentials = signInError.code === 'invalid_credentials' || /invalid login credentials/i.test(signInError.message || '');
+        // Other problems (e.g. email not confirmed) aren't counted as guesses.
         if (!wrongCredentials) return res.status(400).json({ success: false, message: signInError.message });
 
         const [byEmail, byIp] = await Promise.all([
@@ -73,6 +91,9 @@ export function createLoginHandler({ supabase, createAuthClient, secret, limits 
 
       await supabase.rpc('clear_login_failures', { p_key: emailKey });
       const { session, user } = data;
+      if (!user?.email_confirmed_at) {
+        return res.status(403).json({ success: false, message: 'Confirm your email with the six-digit code before signing in.' });
+      }
       return res.json({
         success: true,
         data: {

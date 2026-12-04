@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useAuth } from '../../hooks/useAuth';
+import { changePassword, isStrongPassword } from '../../data/services/authService';
+import { validatePassword } from '../../data/validation';
 
 function PasswordField({ id, label, value, onChange, autoComplete, inputRef, isDarkMode, hint }) {
   const [visible, setVisible] = useState(false);
@@ -15,11 +16,11 @@ function PasswordField({ id, label, value, onChange, autoComplete, inputRef, isD
           value={value}
           onChange={(event) => onChange(event.target.value)}
           autoComplete={autoComplete}
-          className={`w-full rounded-xl border px-3 py-2.5 pr-16 text-sm outline-none focus:border-[#ea6036] focus-visible:ring-2 focus-visible:ring-[#ea6036]/30 ${isDarkMode ? 'border-white/10 bg-[#0a121c] text-white' : 'border-slate-300 bg-white text-slate-900'}`}
+          className={`password-input w-full rounded-xl border px-3 py-2.5 pr-12 text-sm outline-none focus:border-[#ea6036] focus-visible:ring-2 focus-visible:ring-[#ea6036]/30 ${isDarkMode ? 'border-white/10 bg-[#0a121c] text-white' : 'border-slate-300 bg-white text-slate-900'}`}
         />
         <button type="button" onClick={() => setVisible((current) => !current)} aria-label={visible ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
           className={`absolute inset-y-0 right-0 px-3 text-xs font-semibold ${isDarkMode ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'}`}>
-          {visible ? 'Hide' : 'Show'}
+          <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />{visible && <path d="M3 21 21 3" />}</svg>
         </button>
       </div>
       {hint}
@@ -27,9 +28,8 @@ function PasswordField({ id, label, value, onChange, autoComplete, inputRef, isD
   );
 }
 
-export function ChangePasswordModal({ isDarkMode, onClose }) {
-  const { changePassword, getCurrentUser, hasPasswordLogin, isStrongPassword } = useAuth();
-  const [needsCurrent, setNeedsCurrent] = useState(true);
+/** Change (or, for Google-only accounts, set) the signed-in user's password. */
+export function ChangePasswordModal({ isDarkMode, needsCurrent, onClose }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -39,12 +39,7 @@ export function ChangePasswordModal({ isDarkMode, onClose }) {
   const firstFieldRef = useRef(null);
 
   useEffect(() => {
-    let active = true;
-    getCurrentUser().then((result) => {
-      if (active && result.success && result.data) setNeedsCurrent(hasPasswordLogin(result.data));
-    });
     firstFieldRef.current?.focus();
-    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -60,7 +55,7 @@ export function ChangePasswordModal({ isDarkMode, onClose }) {
     event.preventDefault();
     setError('');
     if (needsCurrent && !current) return setError('Enter your current password.');
-    if (!strong) return setError('Use at least 8 characters, including a number or symbol.');
+    if (!strong) return setError(validatePassword(next));
     if (!matches) return setError('The new passwords don’t match.');
     setIsSaving(true);
     const result = await changePassword(needsCurrent ? current : null, next);
@@ -84,7 +79,7 @@ export function ChangePasswordModal({ isDarkMode, onClose }) {
         {done ? (
           <div className="mt-4">
             <p role="status" className={`rounded-xl border p-3 text-sm font-medium ${isDarkMode ? 'border-emerald-900 bg-emerald-950/30 text-emerald-300' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
-              Your password has been changed. Use it the next time you sign in.
+              Your password has been {needsCurrent ? 'changed' : 'set'}. Use it the next time you sign in.
             </p>
             <div className="mt-5 flex justify-end">
               <button type="button" onClick={onClose} className="rounded-xl bg-[#ea6036] px-4 py-2 text-sm font-bold text-white hover:bg-[#d8552e]">Done</button>
@@ -97,7 +92,7 @@ export function ChangePasswordModal({ isDarkMode, onClose }) {
                 <PasswordField id="current-password" label="Current password" value={current} onChange={setCurrent} autoComplete="current-password" inputRef={firstFieldRef} isDarkMode={isDarkMode} />
               )}
               <PasswordField id="new-password" label="New password" value={next} onChange={setNext} autoComplete="new-password" inputRef={needsCurrent ? undefined : firstFieldRef} isDarkMode={isDarkMode}
-                hint={<p className={hintClass(strong)}>{strong ? '✓ ' : ''}At least 8 characters, including a number or symbol.</p>} />
+                hint={<p className={hintClass(strong)}>{strong ? '✓ ' : ''}At least 8 characters with uppercase, lowercase, and a number.</p>} />
               <PasswordField id="confirm-password" label="Confirm new password" value={confirm} onChange={setConfirm} autoComplete="new-password" isDarkMode={isDarkMode}
                 hint={confirm ? <p className={hintClass(matches)}>{matches ? '✓ Passwords match' : 'Passwords don’t match yet'}</p> : null} />
             </div>

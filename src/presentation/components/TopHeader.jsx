@@ -2,16 +2,26 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ChangePasswordModal } from './ChangePasswordModal';
+import { EmailPreferencesModal } from './EmailPreferencesModal';
+import { useUnreadMessageCount } from '../../hooks/useMessages';
 import AppIcon from '../../../assets/Icon.png';
 import { NotificationBell } from './NotificationBell';
-import { useUnreadMessageCount } from '../../hooks/useMessages';
+import { supabase } from '../../../supabaseClient.js';
+import { hasPasswordLogin } from '../../data/services/authService';
 
+// openApplications: when provided (candidate view) the "Applications" menu item is shown.
+// Recruiters don't pass it, so the item is hidden for them.
+// onNotificationSelect(notification): open the screen a notification refers to.
+// onHome(): go to the main dashboard view. Without it, the home button navigates
+// to the dashboard for the user's role.
 export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, openApplications, applicationsCount, onNotificationSelect, onHome }) => {
   const navigate = useNavigate();
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isConfirmingLogout, setIsConfirmingLogout] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [isEmailPreferencesOpen, setEmailPreferencesOpen] = useState(false);
+  const [passwordNeedsCurrent, setPasswordNeedsCurrent] = useState(true);
   const unreadMessages = useUnreadMessageCount(user?.id);
 
   const goHome = (event) => {
@@ -29,6 +39,16 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
       setIsLoggingOut(false);
       setIsConfirmingLogout(false);
     }
+  };
+  const openPasswordForm = async () => {
+    setIsDropdownOpen(false);
+    try {
+      const { data } = await supabase.auth.getUser();
+      setPasswordNeedsCurrent(data?.user ? hasPasswordLogin(data.user) : true);
+    } catch {
+      setPasswordNeedsCurrent(true);
+    }
+    setIsChangingPassword(true);
   };
   const dropdownRef = useRef(null);
 
@@ -55,7 +75,7 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
         </div>
 
         <div className="flex items-center space-x-6">
-
+          
           <div className={`flex items-center space-x-4 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
             <button type="button" onClick={goHome} aria-label="Go to dashboard" title="Dashboard" className={`flex items-center transition-colors ${isDarkMode ? 'hover:text-white' : 'hover:text-slate-900'}`}>
               <svg className="block w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>
@@ -64,8 +84,12 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
               <button type="button" onClick={() => navigate('/messages')} title="Messages"
                 aria-label={unreadMessages ? `Messages, ${unreadMessages} unread` : 'Messages'}
                 className={`relative flex items-center transition-colors ${isDarkMode ? 'hover:text-white' : 'hover:text-slate-900'}`}>
-                <svg className="block h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h8M8 14h5m-9 6 3.2-2.4A2 2 0 018.4 17H19a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v14z" /></svg>
-                {unreadMessages > 0 && <span className={`absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#ea6036] px-1 text-[9px] font-bold text-white ring-2 ${isDarkMode ? 'ring-[#090e15]' : 'ring-white'}`}>{unreadMessages > 9 ? '9+' : unreadMessages}</span>}
+                <svg className="block w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h8M8 14h5m-9 6l3.2-2.4A2 2 0 018.4 17H19a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v14z"></path></svg>
+                {unreadMessages > 0 && (
+                  <span className={`absolute -top-1.5 -right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#ea6036] px-1 text-[9px] font-bold leading-none text-white ring-2 ${isDarkMode ? 'ring-[#090e15]' : 'ring-white'}`}>
+                    {unreadMessages > 9 ? '9+' : unreadMessages}
+                  </span>
+                )}
               </button>
             )}
             {user?.id && <NotificationBell userId={user.id} isDarkMode={isDarkMode} onSelect={onNotificationSelect} />}
@@ -77,9 +101,9 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
               )}
             </button>
           </div>
-
+          
           <div className="relative" ref={dropdownRef}>
-            <button
+            <button 
               onClick={() => setIsDropdownOpen(!isDropdownOpen)}
               className="flex items-center gap-2 focus:outline-none"
             >
@@ -91,12 +115,12 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
 
             {isDropdownOpen && (
               <div className={`absolute right-0 mt-3 w-60 border rounded-2xl shadow-2xl py-2 z-50 origin-top-right animate-in fade-in slide-in-from-top-2 ${isDarkMode ? 'bg-[#121b27] border-white/5' : 'bg-white border-slate-200'}`}>
-
+                
                 <div className={`px-5 py-3 border-b ${isDarkMode ? 'border-white/5' : 'border-slate-100'}`}>
                   <p className={`text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{user.name}</p>
                   <p className={`text-xs mt-0.5 truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>{user.email}</p>
                 </div>
-
+                
                 <div className={`py-2 border-b space-y-1 ${isDarkMode ? 'border-white/5' : 'border-slate-100'}`}>
                   {openApplications && (
                   <button
@@ -112,8 +136,8 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
                     <span className={`text-xs font-semibold px-2 py-0.5 rounded-md ${isDarkMode ? 'text-slate-300 bg-[#1a2636]' : 'text-slate-700 bg-slate-100'}`}>{applicationsCount ?? 0}</span>
                   </button>
                   )}
-
-                  <button
+                  
+                  <button 
                     onClick={() => {
                       setIsDropdownOpen(false);
                       openProfile();
@@ -126,9 +150,15 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
                     </div>
                   </button>
                   {user?.id && (
+                    <button type="button" onClick={() => { setIsDropdownOpen(false); setEmailPreferencesOpen(true); }}
+                      className={`w-full px-5 py-2.5 text-left text-sm ${isDarkMode ? 'text-slate-200 hover:bg-white/5' : 'text-slate-700 hover:bg-slate-50'}`}>
+                      Email preferences
+                    </button>
+                  )}
+                  {user?.id && (
                     <button
                       type="button"
-                      onClick={() => { setIsDropdownOpen(false); setIsChangingPassword(true); }}
+                      onClick={openPasswordForm}
                       className={`w-full px-5 py-2.5 flex items-center justify-between transition-colors group ${isDarkMode ? 'hover:bg-white/5' : 'hover:bg-slate-50'}`}
                     >
                       <div className={`flex items-center gap-3 text-sm ${isDarkMode ? 'text-slate-200 group-hover:text-white' : 'text-slate-700 group-hover:text-slate-900'}`}>
@@ -138,9 +168,9 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
                     </button>
                   )}
                 </div>
-
+                
                 <div className="py-2">
-                  <button
+                  <button 
                     onClick={() => { setIsDropdownOpen(false); setIsConfirmingLogout(true); }}
                     className="w-full px-5 py-2 flex items-center gap-3 text-sm text-[#e06b52] hover:bg-[#e06b52]/10 transition-colors"
                   >
@@ -154,8 +184,10 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
         </div>
       </div>
       {isChangingPassword && (
-        <ChangePasswordModal isDarkMode={isDarkMode} onClose={() => setIsChangingPassword(false)} />
+        <ChangePasswordModal isDarkMode={isDarkMode} needsCurrent={passwordNeedsCurrent} onClose={() => setIsChangingPassword(false)} />
       )}
+      {isEmailPreferencesOpen && user?.id && <EmailPreferencesModal userId={user.id} isDarkMode={isDarkMode}
+        onClose={() => setEmailPreferencesOpen(false)} />}
       {isConfirmingLogout && (
         <ConfirmDialog
           title="Log out of ResuMatch?"

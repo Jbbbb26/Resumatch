@@ -1,33 +1,74 @@
 import { supabase } from '../../../supabaseClient.js';
 import { apiFetch } from './apiClient.js';
+import { validateEmail, validateName, validatePassword, validateRequiredText } from '../validation.js';
+import { clearCandidateProfileCache } from '../candidateProfileCache.js';
 
 export const registerUser = async (email, password, role, fullName, companyName) => {
   try {
+    const inputError = validateEmail(email) || validateName(fullName) || validatePassword(password)
+      || (role === 'recruiter' ? validateRequiredText(companyName, 'Company name', 120) : '');
+    if (inputError || !['recruiter', 'job_seeker'].includes(role)) {
+      return { success: false, message: inputError || 'Choose an account type.' };
+    }
     const { data, error } = await supabase.auth.signUp({
-      email: email,
+      email: email.trim(),
       password: password,
       options: {
-        // Confirmation emails must return to the site the user signed up on, not the Supabase Site URL default.
-        emailRedirectTo: `${window.location.origin}/login`,
         data: {
           role: role,
-          full_name: fullName,
-          company_name: role === 'recruiter' ? companyName : null,
+          full_name: fullName.trim(),
+          company_name: role === 'recruiter' ? companyName.trim() : null,
         }
       }
     });
-
+    
     if (error) throw error;
 
+    // Detect silent duplicate rejection by Supabase
     if (data?.user && data.user.identities && data.user.identities.length === 0) {
       return { success: false, message: 'already registered' };
     }
-
+    if (data?.session) {
+      await supabase.auth.signOut();
+      return { success: false, message: 'Email confirmation is not enabled in Supabase Auth. Please contact support before using this account.' };
+    }
+    
     return { success: true, data };
   } catch (error) {
     return { success: false, message: error?.message || 'Registration failed' };
   }
 };
+export const verifySignupOtp = async (email, otp) => {
+  const inputError = validateEmail(email);
+  if (inputError || !/^\d{6}$/.test(String(otp || ''))) {
+    return { success: false, message: inputError || 'Enter the six-digit code sent to your email.' };
+  }
+  try {
+    const { data, error } = await supabase.auth.verifyOtp({ email: email.trim(), token: otp, type: 'email' });
+    if (error) throw error;
+    if (!data?.session || !data?.user?.email_confirmed_at) {
+      return { success: false, message: 'Email confirmation did not complete. Please try again.' };
+    }
+    return { success: true, data };
+  } catch (error) {
+    return { success: false, message: error?.message || 'Could not confirm your email.' };
+  }
+};
+
+export const resendSignupOtp = async (email) => {
+  const inputError = validateEmail(email);
+  if (inputError) return { success: false, message: inputError };
+  try {
+    const { error } = await supabase.auth.resend({ type: 'signup', email: email.trim() });
+    if (error) throw error;
+    return { success: true };
+  } catch (error) {
+    return { success: false, message: error?.message || 'Could not resend the code.' };
+  }
+};
+// Signs in through the API server, which limits failed attempts (5 per email, then a cooldown),
+// then stores the returned session in this browser.
+// Failure results may include { attemptsLeft } or { locked: true, retryAfterSeconds }.
 export const loginWithEmail = async (email, password) => {
   try {
     const result = await apiFetch('/api/login', {
@@ -59,13 +100,15 @@ export const loginWithGoogle = async (redirectToPath = '/candidate-dashboard') =
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
+        // Works locally (http://localhost:5173) and on Vercel. Add both URLs under
+        // Supabase > Authentication > URL Configuration > Redirect URLs.
         redirectTo: `${window.location.origin}${redirectToPath}`,
       }
     });
 
     if (error) throw error;
     return { success: true, data };
-
+    
   } catch (error) {
     return { success: false, message: error.message };
   }
@@ -75,17 +118,16 @@ export const logoutUser = async () => {
   try {
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
+    clearCandidateProfileCache();
     return { success: true };
   } catch (error) {
     return { success: false, message: error.message };
   }
 };
-export const getAuthUser = () => supabase.auth.getUser();
-
 export const getCurrentUser = async () => {
   try {
     const { data: { user }, error } = await supabase.auth.getUser();
-
+    
     if (error) throw error;
     return { success: true, data: user };
   } catch (error) {
@@ -95,7 +137,7 @@ export const getCurrentUser = async () => {
 export const createPublicProfile = async (userId, email, role, fullName = '') => {
   try {
     const tableName = role === 'recruiter' ? 'employers' : 'candidate_profiles';
-
+    
     const nameParts = fullName.trim().split(/\s+/);
     const firstName = nameParts[0] || 'Unknown';
     const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
@@ -113,16 +155,16 @@ export const createPublicProfile = async (userId, email, role, fullName = '') =>
 
       const { error } = await supabase.from(tableName).insert([insertData]);
       if (error) throw error;
-
+      
     } else if (role === 'job_seeker' && (!existingProfile.firstName || !existingProfile.lastName)) {
       if (fullName) {
-        await supabase.from(tableName).update({
-          firstName: firstName,
-          lastName: lastName
+        await supabase.from(tableName).update({ 
+          firstName: firstName, 
+          lastName: lastName 
         }).eq('id', userId);
       }
     }
-
+    
     return { success: true };
   } catch (error) {
     return { success: false, message: error.message };
@@ -134,7 +176,7 @@ export const updateUserMetadata = async (metadata) => {
     const { data, error } = await supabase.auth.updateUser({
       data: metadata
     });
-
+    
     if (error) throw error;
     return { success: true, data };
   } catch (error) {
@@ -143,6 +185,8 @@ export const updateUserMetadata = async (metadata) => {
 };
 export const sendPasswordResetOtp = async (email) => {
   try {
+    const inputError = validateEmail(email);
+    if (inputError) return { success: false, message: inputError };
     const { data, error } = await supabase.auth.resetPasswordForEmail(email);
     if (error) return { success: false, message: error.message };
     return { success: true, data };
@@ -153,6 +197,7 @@ export const sendPasswordResetOtp = async (email) => {
 
 export const verifyPasswordResetOtp = async (email, otp) => {
   try {
+    if (validateEmail(email) || !/^\d{6}$/.test(String(otp || ''))) return { success: false, message: 'Enter the six-digit code sent to your email.' };
     const { data, error } = await supabase.auth.verifyOtp({
       email: email,
       token: otp,
@@ -167,33 +212,40 @@ export const verifyPasswordResetOtp = async (email, otp) => {
 
 export const updatePassword = async (newPassword) => {
   try {
+    const inputError = validatePassword(newPassword);
+    if (inputError) return { success: false, message: inputError };
     const { data, error } = await supabase.auth.updateUser({
       password: newPassword
     });
     if (error) return { success: false, message: error.message };
-
-    await supabase.auth.signOut();
-
+    
+    await supabase.auth.signOut(); 
+    
     return { success: true, data };
   } catch (error) {
     return { success: false, message: error.message };
   }
 };
-export const isStrongPassword = (password) => password.length >= 8 && /[\d!@#$%^&*(),.?":{}|<>]/.test(password);
+export const isStrongPassword = (password) => !validatePassword(password);
 
+/** True when the account can sign in with an email + password (not Google-only). */
 export const hasPasswordLogin = (user) => Boolean(
   user?.identities?.some((identity) => identity.provider === 'email')
   || user?.app_metadata?.providers?.includes('email')
   || user?.app_metadata?.provider === 'email'
 );
 
+/**
+ * Change the signed-in user's password. The current password is checked first
+ * (accounts created with Google have none, so they can set one directly).
+ * The user stays signed in.
+ */
 export const changePassword = async (currentPassword, newPassword) => {
   try {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) return { success: false, message: 'Your session has expired. Please sign in again.' };
-    if (!isStrongPassword(newPassword)) {
-      return { success: false, message: 'Use at least 8 characters, including a number or symbol.' };
-    }
+    const inputError = validatePassword(newPassword);
+    if (inputError) return { success: false, message: inputError };
 
     if (hasPasswordLogin(user)) {
       if (!currentPassword) return { success: false, message: 'Enter your current password.' };
