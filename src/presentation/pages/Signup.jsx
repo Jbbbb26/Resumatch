@@ -97,7 +97,7 @@ useEffect(() => {
             </h1>
             <p className="text-sm text-slate-500">
               {activeRole 
-                ? 'Get started with your deterministic ResuMatch workspace.' 
+                ? 'Create your ResuMatch workspace.'
                 : 'Select your primary goal to customize your onboarding experience.'}
             </p>
           </div>

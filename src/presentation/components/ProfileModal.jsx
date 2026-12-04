@@ -98,7 +98,6 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
           name: latestFile.name,
           size: ((latestFile.metadata?.size || 0) / (1024 * 1024)).toFixed(2) + ' MB',
           status: 'Uploaded successfully',
-          url: supabase.storage.from('resumes').getPublicUrl(latestFile.name).data.publicUrl,
           } : null,
           phone: saved.phone || '',
           location: saved.location || '',
@@ -202,7 +201,6 @@ export const ProfileModal = ({ user, onClose, isDarkMode = true, isRecruiterView
       name: fileName,
       size: (file.size / (1024 * 1024)).toFixed(2) + ' MB',
       status: 'Resume updated successfully',
-      url: supabase.storage.from('resumes').getPublicUrl(fileName).data.publicUrl
     };
     setResumeData(uploadedResume);
     setOriginalResumeName(file.name);

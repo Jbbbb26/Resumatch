@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { logoutUser, getCurrentUser, updateUserMetadata, createPublicProfile } from "../../data/services/authService";
 import { TopHeader } from "../components/TopHeader";
@@ -15,9 +15,10 @@ import { AttachmentList } from "../components/AttachmentList";
 import { useApplyToJob } from "../../hooks/useApplyToJob";
 import { useJobAttachments } from "../../hooks/useJobAttachments";
 import { useTheme } from '../../hooks/useTheme';
-import { useJobs, fetchMatchAnalyses } from "../../hooks/useJobs";
+import { useJobs, usePagedJobs, fetchMatchAnalyses } from "../../hooks/useJobs";
 import { jobTextOnly } from "../../data/services/jobText";
 import { MatchAnalysis } from "../components/MatchAnalysis";
+import { fetchPublicEmployers } from '../../data/services/publicData.js';
 
 const profileFields = ["firstName", "lastName", "resumeFileUrl", "resume_data", "skills", "experience"];
 
@@ -480,6 +481,7 @@ export default function CandidateDashboard() {
   const [externalSelectedJob, setExternalSelectedJob] = useState(null);
   const [titleQuery, setTitleQuery] = useState('');
   const [locationQuery, setLocationQuery] = useState('');
+  const [searchTerms, setSearchTerms] = useState({ title: '', location: '' });
   const [jobView, setJobView] = useState('recommended'); // 'recommended' | 'all'
   const [jobSort, setJobSort] = useState('match'); // see JOB_SORTS
   const [jobFilters, setJobFilters] = useState(DEFAULT_JOB_FILTERS);
@@ -487,7 +489,10 @@ export default function CandidateDashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [savedError, setSavedError] = useState('');
   const [applications, setApplications] = useState([]);
+  const [applicationIndex, setApplicationIndex] = useState({});
   const [applicationsLoading, setApplicationsLoading] = useState(false);
+  const [applicationsLoadingMore, setApplicationsLoadingMore] = useState(false);
+  const [hasMoreApplications, setHasMoreApplications] = useState(false);
   const [hasLoadedApplications, setHasLoadedApplications] = useState(false);
   const [applicationsError, setApplicationsError] = useState('');
   const applicationsRequestRef = useRef(null);
@@ -496,8 +501,40 @@ export default function CandidateDashboard() {
   const [successToast, setSuccessToast] = useState('');
   const [selectedJobId, setSelectedJobId] = useState(null);
   const previousFocusRef = useRef(null);
-  const { jobs, setJobs, isLoading: jobsLoading, isMatching: recommendationsLoading,
-    error: jobsError, matchingError: recommendationsError, refetch: reloadJobs } = useJobs(user?.id, Boolean(user?.id));
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchTerms({ title: titleQuery, location: locationQuery }), 250);
+    return () => window.clearTimeout(timer);
+  }, [titleQuery, locationQuery]);
+  const { jobs: recommendationPool, setJobs: setRecommendationPool, isLoading: recommendationsBaseLoading,
+    isMatching: recommendationsLoading,
+    error: recommendationLoadError, matchingError: recommendationsError, refetch: reloadRecommendations } = useJobs(user?.id, Boolean(user?.id));
+  const { jobs: allJobs, setJobs: setAllJobs, isLoading: allJobsLoading, isLoadingMore: loadingMoreJobs,
+    hasMore: hasMoreJobs, error: allJobsError, loadMore: loadMoreJobs, refetch: reloadAllJobs } = usePagedJobs(Boolean(user?.id), {
+    keyword: searchTerms.title, location: searchTerms.location, filters: jobFilters, sort: jobSort,
+  });
+  const jobs = useMemo(() => [...new Map([...allJobs, ...recommendationPool].map((job) => [job.id, job])).values()], [allJobs, recommendationPool]);
+  const visibleJobIds = jobs.map((job) => job.id).sort().join(',');
+  useEffect(() => {
+    if (!user?.id || !visibleJobIds) return undefined;
+    let active = true;
+    supabase.from('applications').select('id,job_id,status,applied_at,status_updated_at')
+      .eq('candidate_id', user.id).in('job_id', visibleJobIds.split(','))
+      .then(({ data, error }) => {
+        if (!active || error) return;
+        setApplicationIndex(Object.fromEntries((data || []).map((app) => [app.job_id, {
+          id: app.id, jobId: app.job_id, status: app.status,
+          appliedAt: app.applied_at, statusUpdatedAt: app.status_updated_at,
+        }])));
+      });
+    return () => { active = false; };
+  }, [user?.id, visibleJobIds]);
+  const setJobs = useCallback((update) => {
+    setAllJobs(update);
+    setRecommendationPool(update);
+  }, [setAllJobs, setRecommendationPool]);
+  const jobsLoading = jobView === 'all' ? allJobsLoading : recommendationsBaseLoading;
+  const jobsError = jobView === 'all' ? allJobsError : recommendationLoadError;
+  const reloadJobs = jobView === 'all' ? reloadAllJobs : reloadRecommendations;
   const [analysingJobId, setAnalysingJobId] = useState(null);
   const analysisInFlightRef = useRef(new Set());
   const [detailApplicationId, setDetailApplicationId] = useState(null);
@@ -520,23 +557,26 @@ export default function CandidateDashboard() {
   }, []);
 
   // Candidate application history (title, company, date applied, status).
-  const loadApplications = (userId, { force = false } = {}) => {
+  const loadApplications = (userId, { force = false, offset = 0 } = {}) => {
     if (!force && applicationsRequestRef.current) return applicationsRequestRef.current;
     const requestId = ++applicationsRequestIdRef.current;
     const request = (async () => {
-      setApplicationsLoading(true);
+      if (offset) setApplicationsLoadingMore(true);
+      else setApplicationsLoading(true);
       setApplicationsError('');
       try {
         const { data, error } = await supabase
           .from('applications')
           .select('id,job_id,status,applied_at,status_updated_at,match_score,job_postings(id,title,recruiter_id)')
           .eq('candidate_id', userId)
-          .order('applied_at', { ascending: false });
+          .order('applied_at', { ascending: false })
+          .range(offset, offset + 19);
         if (error) throw error;
         if (requestId !== applicationsRequestIdRef.current) return;
 
         const rows = data || [];
-        setApplications(rows.map((application) => ({
+        setHasMoreApplications(rows.length === 20);
+        const page = rows.map((application) => ({
           id: application.id,
           jobId: application.job_id,
           recruiterId: application.job_postings?.recruiter_id,
@@ -547,7 +587,8 @@ export default function CandidateDashboard() {
           appliedAt: application.applied_at,
           status: application.status || 'Applied',
           matchScore: application.match_score,
-        })));
+        }));
+        setApplications((current) => offset ? [...current, ...page.filter((item) => !current.some((old) => old.id === item.id))] : page);
         setHasLoadedApplications(true);
         setApplicationsLoading(false);
 
@@ -557,14 +598,14 @@ export default function CandidateDashboard() {
         try {
           const [employersResult, analysesResult] = await Promise.all([
             recruiterIds.length
-              ? supabase.from('employers').select('id,companyName').in('id', recruiterIds)
-              : Promise.resolve({ data: [] }),
+              ? fetchPublicEmployers(recruiterIds)
+              : Promise.resolve([]),
             jobIds.length
               ? supabase.from('job_match_analysis').select('job_id,score').eq('candidate_id', userId).in('job_id', jobIds)
               : Promise.resolve({ data: [] }),
           ]);
           if (requestId !== applicationsRequestIdRef.current) return;
-          const companies = Object.fromEntries((employersResult.data || []).map((employer) => [employer.id, employer.companyName]));
+          const companies = Object.fromEntries(employersResult.map((employer) => [employer.id, employer.companyName]));
           const scores = Object.fromEntries((analysesResult.data || []).map((analysis) => [analysis.job_id, analysis.score]));
           setApplications((current) => current.map((application) => ({
             ...application,
@@ -578,7 +619,7 @@ export default function CandidateDashboard() {
         console.error('Applications Error:', err);
         if (requestId === applicationsRequestIdRef.current) setApplicationsError(err.message || 'Unable to load applications.');
       } finally {
-        if (requestId === applicationsRequestIdRef.current) setApplicationsLoading(false);
+        if (requestId === applicationsRequestIdRef.current) { setApplicationsLoading(false); setApplicationsLoadingMore(false); }
       }
     })();
     applicationsRequestRef.current = request;
@@ -693,15 +734,17 @@ export default function CandidateDashboard() {
     }
     let active = true;
     const loadCompanyLogos = async () => {
-      const { data, error } = await supabase.from('employers').select('*').in('id', recruiterIds);
-      if (error || !active) return;
-      const logos = Object.fromEntries((data || []).map((company) => [
+      let data;
+      try { data = await fetchPublicEmployers(recruiterIds); }
+      catch (error) { console.error('Could not load public company details:', error); return; }
+      if (!active) return;
+      const logos = Object.fromEntries(data.map((company) => [
         company.id,
         company.logo_url || company.company_logo_url || company.companyLogo || company.logoUrl || company.logo || null,
       ]));
       setCompanyLogos(logos);
-      setCompanyNames(Object.fromEntries((data || []).map((company) => [company.id, company.companyName || 'Company name not provided'])));
-      setCompanyDetails(Object.fromEntries((data || []).map((company) => [company.id, company])));
+      setCompanyNames(Object.fromEntries(data.map((company) => [company.id, company.companyName || 'Company name not provided'])));
+      setCompanyDetails(Object.fromEntries(data.map((company) => [company.id, company])));
     };
     loadCompanyLogos();
     return () => { active = false; };
@@ -771,22 +814,22 @@ export default function CandidateDashboard() {
   // Crucially, exclude explicit qualification mismatches BEFORE listing them,
   // rather than relying on a 0% badge. Unknown eligibility isn't a rejection;
   // these jobs remain discoverable through All jobs.
-  const recommendedJobs = useMemo(() => jobs.filter((job) =>
+  const recommendedJobs = useMemo(() => recommendationPool.filter((job) =>
     job.qualification_mismatch !== true &&
     matchScoreOf(job) !== null &&
     matchScoreOf(job) > 0
-  ), [jobs]);
+  ), [recommendationPool]);
 
   const filteredJobs = useMemo(() => {
     const titleSearch = titleQuery.trim().toLowerCase();
     const locationSearch = locationQuery.trim().toLowerCase();
-    const source = jobView === 'recommended' ? recommendedJobs : jobs;
+    const source = jobView === 'recommended' ? recommendedJobs : allJobs;
     return source.filter((job) =>
       (!titleSearch || jobText(job).includes(titleSearch)) &&
       (!locationSearch || [job.location, job.work_type].filter(Boolean).join(' ').toLowerCase().includes(locationSearch)) &&
       jobMatchesFilters(job, jobFilters)
     );
-  }, [jobs, recommendedJobs, jobView, titleQuery, locationQuery, jobFilters]);
+  }, [allJobs, recommendedJobs, jobView, titleQuery, locationQuery, jobFilters]);
   const sortedJobs = useMemo(
     () => [...filteredJobs].sort(JOB_COMPARATORS[jobSort] || JOB_COMPARATORS.match),
     [filteredJobs, jobSort],
@@ -838,8 +881,7 @@ export default function CandidateDashboard() {
       if (!data) throw new Error('This job is no longer available.');
       let employerName = companyNames[data.recruiter_id];
       if (!employerName && data.recruiter_id) {
-        const { data: employer } = await supabase.from('employers')
-          .select('companyName').eq('id', data.recruiter_id).maybeSingle();
+        const [employer] = await fetchPublicEmployers([data.recruiter_id]);
         employerName = employer?.companyName;
       }
       setExternalSelectedJob({ ...data, company_name: employerName || 'Company name not provided', match: null });
@@ -903,7 +945,7 @@ export default function CandidateDashboard() {
         <div className={`flex flex-col md:flex-row items-center gap-3 p-2 rounded-2xl border mb-8 shadow-lg transition-colors ${isDarkMode ? 'bg-[#121b27] border-white/5' : 'bg-white border-slate-200'}`}>
           <div className={`flex-1 flex items-center px-4 w-full border-b md:border-b-0 md:border-r pb-2 md:pb-0 ${isDarkMode ? 'border-white/10' : 'border-slate-200'}`}>
             <svg className="w-5 h-5 text-slate-500 mr-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-            <input type="text" value={titleQuery} onChange={(event) => setTitleQuery(event.target.value)} placeholder="Job title, skill, or company" className={`w-full bg-transparent border-none focus:ring-0 text-sm py-2 outline-none ${isDarkMode ? 'text-white placeholder-slate-500' : 'text-slate-900 placeholder-slate-400'}`} />
+            <input type="text" value={titleQuery} onChange={(event) => setTitleQuery(event.target.value)} placeholder="Job title or keyword" className={`w-full bg-transparent border-none focus:ring-0 text-sm py-2 outline-none ${isDarkMode ? 'text-white placeholder-slate-500' : 'text-slate-900 placeholder-slate-400'}`} />
           </div>
           <div className="flex-1 flex items-center px-4 w-full">
             <svg className="w-5 h-5 text-slate-500 mr-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
@@ -928,11 +970,10 @@ export default function CandidateDashboard() {
               <h2 className={`text-xl font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                 {jobView === 'recommended' ? 'Recommended' : 'All jobs'}
               </h2>
-              {!jobsError && <span aria-live="polite" className={`text-xs ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
-                {jobsLoading ? 'Loading jobs' : jobView === 'recommended' && recommendationsLoading
-                  ? 'Finding matches' : jobView === 'recommended' && recommendationsError
-                    ? 'Matches unavailable' : `${filteredJobs.length} ${filteredJobs.length === 1 ? 'job' : 'jobs'}`}
-              </span>}
+              {!jobsError && (jobsLoading || (jobView === 'recommended' && recommendationsLoading)) &&
+                <span aria-live="polite" className={`text-xs ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
+                  {jobsLoading ? 'Loading jobs' : 'Finding matches'}
+                </span>}
               <label className={`ml-auto flex items-center gap-1.5 text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                 Sort by
                 <select value={jobSort} onChange={(event) => setJobSort(event.target.value)}
@@ -988,13 +1029,14 @@ export default function CandidateDashboard() {
                   <>No jobs match your filters. <button type="button" onClick={() => setJobFilters(DEFAULT_JOB_FILTERS)} className="font-semibold text-[#ea6036] hover:underline">Clear filters</button></>
                 ) : jobView === 'recommended'
                   ? 'No recommended matches found. Update your resume/profile to improve matching, or switch to All jobs to browse every listing.'
-                  : 'No jobs match your search right now.'}
+                  : hasMoreJobs ? 'No jobs on this page match your filters. Load more to keep browsing.' : 'No jobs match your search right now.'}
               </p>
             ) : (
               <div className="space-y-3">
                 {sortedJobs.map((job) => (
                   <JobListItem key={job.id} job={job} isSelected={job.id === selectedJobId}
-                    isApplied={applications.some((item) => item.jobId === job.id && item.status !== 'Withdrawn')}
+                    isApplied={Boolean((applicationIndex[job.id] && applicationIndex[job.id].status !== 'Withdrawn')
+                      || applications.some((item) => item.jobId === job.id && item.status !== 'Withdrawn'))}
                     isSaved={savedJobs.some((saved) => saved.job_posting_id === job.id)}
                     isSaving={savingJobIds.includes(job.id)}
                     logoUrl={companyLogos[job.recruiter_id] || null}
@@ -1002,6 +1044,11 @@ export default function CandidateDashboard() {
                 ))}
               </div>
             )}
+            {jobView === 'all' && hasMoreJobs && !allJobsLoading && !allJobsError &&
+              <button type="button" onClick={loadMoreJobs} disabled={loadingMoreJobs}
+                className={`mt-4 w-full rounded-xl border px-4 py-3 text-sm font-semibold text-[#ea6036] disabled:opacity-50 ${isDarkMode ? 'border-white/10 hover:bg-white/5' : 'border-slate-200 bg-white hover:bg-orange-50'}`}>
+                {loadingMoreJobs ? 'Loading…' : 'Load more jobs'}
+              </button>}
             <p className={`mt-4 text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
               <button type="button" onClick={() => setProfileModalOpen(true)} className="text-[#3c8eec] hover:underline">Update your profile</button> to improve matching. Jobs lacking a recommendation score or failing the nursing qualification check remain searchable in All jobs.
             </p>
@@ -1064,7 +1111,7 @@ export default function CandidateDashboard() {
 
       {selectedJob && (
         <JobDetailsModal key={selectedJob.id} job={selectedJob} profile={profile} userId={user.id}
-          application={applications.find((item) => item.jobId === selectedJob.id) || null}
+          application={applications.find((item) => item.jobId === selectedJob.id) || applicationIndex[selectedJob.id] || null}
           logoUrl={companyLogos[selectedJob.recruiter_id] || null}
           companyInfo={companyDetails[selectedJob.recruiter_id] || null} isDarkMode={isDarkMode}
           isSaved={savedJobs.some((saved) => saved.job_posting_id === selectedJob.id)}
@@ -1085,6 +1132,9 @@ export default function CandidateDashboard() {
         <ApplicationsModal
           applications={applications}
           isLoading={applicationsLoading && !hasLoadedApplications}
+          hasMore={hasMoreApplications}
+          isLoadingMore={applicationsLoadingMore}
+          onLoadMore={() => loadApplications(user.id, { offset: applications.length })}
           error={applicationsError}
           onClose={() => setApplicationsOpen(false)}
           onSelect={(application) => setDetailApplicationId(application.id)}

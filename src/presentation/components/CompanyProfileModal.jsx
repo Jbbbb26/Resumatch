@@ -4,7 +4,7 @@ import { ShareButton, companyShareUrl } from './ShareButton';
 import { validateLocation, validateOptionalText, validateRequiredText, validateWebUrl } from '../../data/validation';
 import {
   ALLOWED_IMAGE_TYPES, MAX_GALLERY_PHOTOS, MAX_LOGO_BYTES, MAX_PHOTO_BYTES, addGalleryPhotos, galleryFrom, validateImage,
-  removeCompanyLogo, removeGalleryPhoto, uploadCompanyLogo,
+  removeCompanyLogo, removeGalleryPhoto, reorderGalleryPhotos, uploadCompanyLogo,
 } from '../../data/services/companyMedia';
 
 const validCompanyWebsite = (value) => {
@@ -13,6 +13,7 @@ const validCompanyWebsite = (value) => {
 };
 
 export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
+  const companyId = user?.id;
   const [activeTab, setActiveTab] = useState('about');
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -39,13 +40,13 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
   useEffect(() => {
     let active = true;
     const fetchCompany = async () => {
-      if (!user?.id) { if (active) setIsLoadingProfile(false); return; }
+      if (!companyId) { if (active) setIsLoadingProfile(false); return; }
       setIsLoadingProfile(true);
       setProfileError('');
       const { data, error } = await supabase
         .from('employers')
         .select('id, companyName, website, industry, size, location, description, logo_url, logo_path, gallery_photos')
-        .eq('id', user.id)
+        .eq('id', companyId)
         .maybeSingle();
       if (!active) return;
       if (error) {
@@ -67,25 +68,26 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
     };
     fetchCompany();
     return () => { active = false; };
-  }, [user?.id, user?.name]);
+  }, [companyId, user?.name]);
 
   useEffect(() => {
     const fetchJobs = async () => {
-      if (!user?.id) return;
+      if (!companyId) return;
       const { data } = await supabase
         .from('job_postings')
         .select('*')
-        .eq('recruiter_id', user.id)
+        .eq('recruiter_id', companyId)
         .eq('is_archived', false)
         .eq('hiring_status', 'open')
         .order('created_at', { ascending: false });
       if (data) setJobs(data);
     };
     fetchJobs();
-  }, [user?.id]);
+  }, [companyId]);
+
 
   const handleSave = async () => {
-    if (!user?.id) { setProfileError('Please sign in again before saving.'); return; }
+    if (!companyId) { setProfileError('Please sign in again before saving.'); return; }
     const errors = {
       companyName: validateRequiredText(companyData.companyName, 'Company name', 120),
       website: validateWebUrl(companyData.website, 'Website'),
@@ -112,8 +114,8 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
       // The employer row normally exists from login/sign-up. Insert it if missing.
       // Only the currently signed-in employer's ID is used.
       const request = companyExists
-        ? supabase.from('employers').update(details).eq('id', user.id)
-        : supabase.from('employers').insert({ id: user.id, email: user.email, ...details });
+        ? supabase.from('employers').update(details).eq('id', companyId)
+        : supabase.from('employers').insert({ id: companyId, email: user.email, ...details });
       const { data, error } = await request
         .select('id, companyName, website, industry, size, location, description')
         .single();
@@ -134,14 +136,14 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
   };
 
   // ---------------------------------------------------------------- logo + gallery
-  const mediaUser = { id: user?.id, email: user?.email, name: companyData.companyName || user?.name };
+  const mediaUser = { id: companyId, email: user?.email, name: companyData.companyName || user?.name };
   const applyMediaRow = (row) => {
     setCompanyExists(true);
     setLogo({ url: row?.logo_url || null, path: row?.logo_path || null });
     setGallery(galleryFrom(row?.gallery_photos));
   };
   const runMedia = async (kind, action, successText) => {
-    if (!user?.id) { setMediaError('Please sign in again.'); return; }
+    if (!companyId) { setMediaError('Please sign in again.'); return; }
     setMediaBusy(kind);
     setMediaError('');
     setMediaMessage('');
@@ -175,6 +177,9 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
     ));
   };
   const handleRemovePhoto = (photo) => runMedia('gallery', () => removeGalleryPhoto(mediaUser, photo, { exists: companyExists, current: gallery }), 'Photo removed.');
+  const handleMovePhoto = (from, to) => runMedia('gallery',
+    () => reorderGalleryPhotos(mediaUser, from, to, { exists: companyExists, current: gallery }),
+    'Photo order updated.');
 
   const handleOverlayClick = (e) => {
     if (e.target === e.currentTarget) onClose();
@@ -212,9 +217,9 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
               </h1>
               <p className={`mt-1.5 text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                 Company profile
-                {user?.id && <> · <a href={`/companies/${encodeURIComponent(user.id)}`} target="_blank" rel="noopener noreferrer" className="font-semibold text-[#ea6036] hover:underline">View public page</a>
+                {companyId && <> · <a href={`/companies/${encodeURIComponent(companyId)}`} target="_blank" rel="noopener noreferrer" className="font-semibold text-[#ea6036] hover:underline">View public page</a>
                   {' · '}
-                  <ShareButton url={companyShareUrl(user.id)} title={`${companyData.companyName || 'Our company'} on ResuMatch`}
+                  <ShareButton url={companyShareUrl(companyId)} title={`${companyData.companyName || 'Our company'} on ResuMatch`}
                     text={`See ${companyData.companyName || 'our company'}'s profile and open jobs on ResuMatch.`} label="Share page"
                     isDarkMode={isDarkMode} className="align-middle font-semibold text-[#ea6036] hover:underline" /></>}
               </p>
@@ -314,6 +319,12 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
                   {gallery.map((photo, index) => (
                     <div key={photo.url} className={`group relative aspect-square overflow-hidden rounded-xl border ${isDarkMode ? 'border-white/10 bg-[#0a121c]' : 'border-slate-200 bg-slate-50'}`}>
                       <img src={photo.url} alt={`Company photo ${index + 1}`} className="h-full w-full object-cover" loading="lazy" />
+                      <div className="absolute bottom-1.5 left-1.5 flex gap-1">
+                        <button type="button" onClick={() => handleMovePhoto(index, index - 1)} disabled={Boolean(mediaBusy) || index === 0}
+                          aria-label={`Move photo ${index + 1} left`} className="rounded-md bg-black/70 px-2 py-1 text-xs font-bold text-white disabled:opacity-40">←</button>
+                        <button type="button" onClick={() => handleMovePhoto(index, index + 1)} disabled={Boolean(mediaBusy) || index === gallery.length - 1}
+                          aria-label={`Move photo ${index + 1} right`} className="rounded-md bg-black/70 px-2 py-1 text-xs font-bold text-white disabled:opacity-40">→</button>
+                      </div>
                       <button type="button" onClick={() => handleRemovePhoto(photo)} disabled={Boolean(mediaBusy)} aria-label={`Remove photo ${index + 1}`}
                         className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white opacity-100 transition-opacity hover:bg-red-600 disabled:opacity-50 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100">
                         <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>

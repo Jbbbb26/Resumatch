@@ -104,3 +104,15 @@ export async function removeGalleryPhoto(user, photo, { exists, current }) {
   await removeFiles([photo.path]);
   return row;
 }
+
+/** Persist a new order without changing the photos or their storage objects. */
+export async function reorderGalleryPhotos(user, from, to, { exists, current }) {
+  const gallery = galleryFrom(current);
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0
+    || from >= gallery.length || to >= gallery.length || from === to) {
+    throw new Error('Choose two different photos in the gallery.');
+  }
+  const reordered = [...gallery];
+  reordered.splice(to, 0, reordered.splice(from, 1)[0]);
+  return saveEmployer(user, { gallery_photos: reordered }, exists);
+}

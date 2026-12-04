@@ -44,6 +44,7 @@ test('resume contact extraction accepts valid contact and ignores invented or ma
 
 test('resume parsing fills only missing saved contact fields', async () => {
   let updatePayload;
+  let embeddingInput;
   const existing = { phone: '09171234567', location: '', resume_data: { links: { github: 'https://github.com/example' } } };
   const supabase = {
     storage: { from: () => ({ download: async () => ({ data: new Blob(['%PDF-1.4\nresume']) }) }) },
@@ -54,7 +55,7 @@ test('resume parsing fills only missing saved contact fields', async () => {
   };
   const ai = { models: {
     generateContent: async () => ({ text: JSON.stringify({ experience: [{ title: 'Engineer' }], education: [], skills: ['JavaScript'], phone: '+63 999 000 0000', location: 'Manila' }) }),
-    embedContent: async () => ({ embeddings: [{ values: [0.1, 0.2] }] }),
+    embedContent: async ({ contents }) => { embeddingInput = contents; return { embeddings: [{ values: [0.1, 0.2] }] }; },
   } };
   const response = { json(value) { this.body = value; return this; }, status(code) { this.code = code; return this; } };
   await createParseResumeHandler({ supabase, ai })(
@@ -65,4 +66,5 @@ test('resume parsing fills only missing saved contact fields', async () => {
   assert.equal(response.body.data.phone, '09171234567');
   assert.equal(response.body.data.location, 'Manila');
   assert.equal(updatePayload.resume_data.links.github, 'https://github.com/example');
+  assert.equal(embeddingInput, embeddingInput.toLowerCase());
 });

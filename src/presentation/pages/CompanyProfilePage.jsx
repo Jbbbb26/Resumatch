@@ -8,7 +8,7 @@ import { ApplicationsModal } from '../components/ApplicationsModal';
 import { getCurrentUser, logoutUser } from '../../data/services/authService';
 import { ShareButton, companyShareUrl } from '../components/ShareButton';
 import { GuestHeader } from '../components/GuestHeader';
-import { fetchPublicCompany } from '../../data/services/publicData';
+import { fetchPublicCompany, fetchPublicEmployers } from '../../data/services/publicData';
 import { galleryFrom, MAX_GALLERY_PHOTOS } from '../../data/services/companyMedia';
 import { useTheme } from '../../hooks/useTheme';
 
@@ -111,10 +111,8 @@ export default function CompanyProfilePage() {
       const recruiterIds = [...new Set((data || []).map((app) => app.job_postings?.recruiter_id).filter(Boolean))];
       const companyNames = {};
       if (recruiterIds.length) {
-        const { data: employers, error: employerError } = await supabase
-          .from('employers').select('id, companyName').in('id', recruiterIds);
-        if (employerError) throw employerError;
-        (employers || []).forEach((employer) => { companyNames[employer.id] = employer.companyName; });
+        const employers = await fetchPublicEmployers(recruiterIds);
+        employers.forEach((employer) => { companyNames[employer.id] = employer.companyName; });
       }
       setApplications((data || []).map((app) => ({
         id: app.id,

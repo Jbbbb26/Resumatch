@@ -9,7 +9,8 @@ const statusStyle = (status, isDarkMode) => {
 
 // Candidate's application history: Job Title, Company, Date Applied, Status.
 // onSelect(application): open the details of one application (status, interview, feedback).
-export const ApplicationsModal = ({ applications, isLoading, error, onClose, isDarkMode, onSelect }) => {
+export const ApplicationsModal = ({ applications, isLoading, error, onClose, isDarkMode, onSelect,
+  hasMore = false, isLoadingMore = false, onLoadMore }) => {
   const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500';
 
   return (
@@ -67,6 +68,10 @@ export const ApplicationsModal = ({ applications, isLoading, error, onClose, isD
               </tbody>
             </table>
           )}
+          {hasMore && !isLoading && <button type="button" onClick={onLoadMore} disabled={isLoadingMore}
+            className={`mt-4 w-full rounded-xl border px-4 py-2 text-sm font-semibold text-[#ea6036] disabled:opacity-50 ${isDarkMode ? 'border-white/10 hover:bg-white/5' : 'border-slate-200 hover:bg-orange-50'}`}>
+            {isLoadingMore ? 'Loading…' : 'Load more applications'}
+          </button>}
         </div>
       </div>
     </div>

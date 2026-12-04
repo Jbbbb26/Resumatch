@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
 import { apiFetch } from '../data/services/apiClient.js';
+import { fetchPublicEmployers } from '../data/services/publicData.js';
+import { DATE_POSTED_OPTIONS } from '../data/jobOptions.js';
 
 // Per-requirement analysis from the server (embeddings + cosine similarity,
 // cached in Supabase). Returns {} if the API is unavailable so the list still loads.
@@ -66,7 +68,7 @@ function getCandidateNursingEvidence(profile) {
   return clinicalSignals.filter((signal) => signal.test(skillsText) || signal.test(experienceText)).length >= 2;
 }
 
-async function fetchJobs(candidateId, jobId, onBaseJobs) {
+async function fetchJobs(candidateId, jobId, onBaseJobs, recommendationRows = null) {
   let query = supabase
     .from('job_postings')
     .select(JOB_SELECT)
@@ -75,15 +77,20 @@ async function fetchJobs(candidateId, jobId, onBaseJobs) {
     .order('created_at', { ascending: false });
 
   if (jobId) query = query.eq('id', jobId);
+  else if (recommendationRows) {
+    const ids = recommendationRows.map((row) => row.id);
+    if (!ids.length) return [];
+    query = query.in('id', ids);
+  }
   const { data: rows, error } = await query;
   if (error) throw error;
 
   const recruiterIds = [...new Set((rows || []).map((job) => job.recruiter_id).filter(Boolean))];
   const companiesPromise = recruiterIds.length
-    ? supabase.from('employers').select('id,companyName').in('id', recruiterIds)
-    : Promise.resolve({ data: [], error: null });
+    ? fetchPublicEmployers(recruiterIds)
+    : Promise.resolve([]);
   const recommendationsPromise = candidateId ? Promise.all([
-    supabase.rpc('get_recommended_jobs', {
+    recommendationRows ? Promise.resolve({ data: recommendationRows, error: null }) : supabase.rpc('get_recommended_jobs', {
       p_candidate_id: candidateId,
       match_threshold: 0.4,
       match_count: 10,
@@ -95,8 +102,7 @@ async function fetchJobs(candidateId, jobId, onBaseJobs) {
   ]) : null;
 
   const companiesResult = await companiesPromise;
-  if (companiesResult.error) console.error('Could not load company names:', companiesResult.error);
-  const companies = new Map((companiesResult.data || []).map((employer) => [employer.id, employer.companyName]));
+  const companies = new Map(companiesResult.map((employer) => [employer.id, employer.companyName]));
   const baseJobs = (rows || []).map((job) => ({
     ...job,
     company_name: companies.get(job.recruiter_id) || 'Company name not provided',
@@ -165,11 +171,15 @@ export function useJobs(candidateId, enabled = true) {
     setMatchingError('');
     let baseLoaded = false;
     try {
+      const { data: recommendations, error: recommendationError } = await supabase.rpc('get_recommended_jobs', {
+        p_candidate_id: candidateId, match_threshold: 0.4, match_count: 10,
+      });
+      if (recommendationError) throw recommendationError;
       const enrichedJobs = await fetchJobs(candidateId, undefined, (baseJobs) => {
         baseLoaded = true;
         setJobs(baseJobs);
         setIsLoading(false);
-      });
+      }, recommendations || []);
       setJobs(enrichedJobs);
     } catch (loadError) {
       if (baseLoaded) setMatchingError(loadError.message || 'Unable to load recommendations.');
@@ -182,6 +192,60 @@ export function useJobs(candidateId, enabled = true) {
 
   useEffect(() => { refetch(); }, [refetch]);
   return { jobs, setJobs, isLoading, isMatching, error, matchingError, refetch };
+}
+
+/** Bounded, server-filtered pages for All jobs. Recommendations load separately. */
+export function usePagedJobs(enabled, { keyword = '', location = '', filters, sort = 'newest' } = {}) {
+  const PAGE_SIZE = 20;
+  const [jobs, setJobs] = useState([]);
+  const [isLoading, setIsLoading] = useState(Boolean(enabled));
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [error, setError] = useState('');
+  const requestIdRef = useRef(0);
+  const filterKey = JSON.stringify(filters || {});
+
+  const loadPage = useCallback(async (offset = 0) => {
+    if (!enabled) return;
+    const requestId = ++requestIdRef.current;
+    if (offset) setIsLoadingMore(true);
+    else { setIsLoading(true); setJobs([]); }
+    setError('');
+    try {
+      const activeFilters = JSON.parse(filterKey);
+      let query = supabase.from('job_postings').select(JOB_SELECT, { count: 'exact' })
+        .eq('status', 'active').eq('is_archived', false);
+      const term = keyword.trim().replace(/[^\p{L}\p{N}\s-]/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (term) query = query.or(`title.ilike.%${term}%,description.ilike.%${term}%,requirements.ilike.%${term}%`);
+      if (location.trim()) query = query.ilike('location', `%${location.trim().replace(/[%_]/g, '')}%`);
+      if (activeFilters.workTypes?.length) query = query.in('work_type', activeFilters.workTypes);
+      if (activeFilters.employmentTypes?.length) query = query.in('employment_type', activeFilters.employmentTypes);
+      if (activeFilters.experienceLevel) query = query.eq('experience_level', activeFilters.experienceLevel);
+      if (activeFilters.category) query = query.eq('job_category', activeFilters.category);
+      const days = DATE_POSTED_OPTIONS.find((option) => option.value === activeFilters.datePosted)?.days;
+      if (days) query = query.gte('created_at', new Date(Date.now() - days * 86400000).toISOString());
+      if (activeFilters.salaryMin) query = query.gte('salary_max', Number(String(activeFilters.salaryMin).replace(/[,\s₱]/g, '')));
+      if (activeFilters.salaryMax) query = query.lte('salary_min', Number(String(activeFilters.salaryMax).replace(/[,\s₱]/g, '')));
+      query = sort === 'salary' ? query.order('salary_max', { ascending: false, nullsFirst: false })
+        : query.order('created_at', { ascending: false });
+      const { data, error: pageError, count } = await query.order('id').range(offset, offset + PAGE_SIZE - 1);
+      if (pageError) throw pageError;
+      const rows = data || [];
+      const ids = [...new Set(rows.map((job) => job.recruiter_id).filter(Boolean))];
+      const companies = ids.length ? await fetchPublicEmployers(ids) : [];
+      if (requestId !== requestIdRef.current) return;
+      const names = new Map(companies.map((company) => [company.id, company.companyName]));
+      const page = rows.map((job) => ({ ...job, company_name: names.get(job.recruiter_id) || 'Company name not provided',
+        match: null, matchAnalysis: null }));
+      setJobs((current) => offset ? [...current, ...page.filter((row) => !current.some((old) => old.id === row.id))] : page);
+      setHasMore(offset + rows.length < (count || 0));
+    } catch (loadError) { if (requestId === requestIdRef.current) setError(loadError.message || 'Unable to load jobs.'); }
+    finally { if (requestId === requestIdRef.current) { setIsLoading(false); setIsLoadingMore(false); } }
+  }, [enabled, filterKey, keyword, location, sort]);
+
+  useEffect(() => { loadPage(); }, [loadPage]);
+  return { jobs, setJobs, isLoading, isLoadingMore, hasMore, error,
+    loadMore: () => loadPage(jobs.length), refetch: () => loadPage() };
 }
 
 export function useJob(jobId, candidateId, enabled = true) {

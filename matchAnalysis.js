@@ -11,9 +11,10 @@
 // job text, the resume, or the scoring settings change.
 
 import { createHash } from 'node:crypto';
+import { normalizeForEmbedding } from './embeddingText.js';
 
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
-const ANALYSIS_VERSION = 1;
+const ANALYSIS_VERSION = 4;
 const EMBED_CONCURRENCY = 6; // parallel Gemini requests
 
 // Similarity calibration for short text pairs. These are not domain rules: they
@@ -53,6 +54,14 @@ export function plainText(value) {
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
     .replace(/<[^>]+>/g, ' '));
+}
+
+// The recruiter editor stores HTML. Embed the visible words so its tags and
+// &nbsp; entities do not change the job vector when the wording is unchanged.
+export function jobEmbeddingText({ title, work_type, employment_type, description, requirements }) {
+  const visible = (value) => plainText(value).split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+  return normalizeForEmbedding(`Job Title: ${title}. Work Type: ${work_type}, ${employment_type}. Description: ${visible(description)}. Requirements: ${visible(requirements)}`);
 }
 
 const wordCount = (text) => text.split(/\s+/).filter(Boolean).length;
@@ -143,6 +152,45 @@ const credit = (similarity) => clamp01((similarity - MATCH_SETTINGS.floor) / (MA
 const statusFor = (similarity) => (similarity >= MATCH_SETTINGS.metAt ? 'met'
   : similarity >= MATCH_SETTINGS.partialAt ? 'partial' : 'missing');
 
+const evidenceWords = (text) => String(text || '').toLowerCase().match(/[a-z][a-z0-9+#.]*/g) || [];
+const singular = (word) => word.length > 4 && word.endsWith('s') ? word.slice(0, -1) : word;
+const genericWords = new Set(['ability', 'about', 'after', 'also', 'clear', 'clearly', 'degree', 'equivalent',
+  'experience', 'hands', 'have', 'least', 'more', 'practical', 'required', 'skill', 'skills', 'their',
+  'with', 'work', 'write', 'year', 'years']);
+
+// Education is structured evidence. A degree in the named field should not be
+// discarded because a long requirement sentence embeds below a cosine cutoff.
+function explicitDegreeEvidence(requirement, evidence) {
+  const lower = requirement.toLowerCase();
+  if (!/\b(degree|diploma|bachelor|master|doctorate)\b/.test(lower)) return null;
+  const requiredLevel = /\b(?:master|masters)\b/.test(lower) ? 'master'
+    : /\b(?:bachelor|bachelors)\b/.test(lower) ? 'bachelor'
+      : /\b(?:doctorate|doctoral|phd)\b/.test(lower) ? 'doctorate' : '';
+  const degreeClause = lower.split(/\bor\b/)[0];
+  const beforeDegree = degreeClause.split(/\b(?:degree|diploma)\b/)[0];
+  const afterDegree = degreeClause.match(/\b(?:degree|diploma)\s+in\s+([^,.;]+)/)?.[1] || '';
+  const fieldText = afterDegree || beforeDegree;
+  const fieldWords = evidenceWords(fieldText).map(singular)
+    .filter((word) => word.length > 2 && !genericWords.has(word)
+      && !['the', 'bachelor', 'bachelors', 'master', 'masters'].includes(word));
+  return evidence.find((item) => item.type === 'education'
+    && /\b(degree|diploma|bachelor|master|doctorate)\b/i.test(item.text)
+    && (!requiredLevel || (requiredLevel === 'doctorate'
+      ? /\b(?:doctorate|doctoral|phd)\b/i.test(item.text)
+      : new RegExp(`\\b${requiredLevel}`).test(item.text.toLowerCase())))
+    && (!fieldWords.length || evidenceWords(item.text).map(singular).join(' ').includes(fieldWords.join(' ')))) || null;
+}
+
+function relatedTextEvidence(requirement, evidence, similarity) {
+  if (similarity < 0.7) return null;
+  if (/\b(degree|diploma|bachelor|master|doctorate)\b/i.test(requirement)) return null;
+  const clauses = requirement.split(/\s+and\s+/i);
+  const terms = clauses.map((clause) => evidenceWords(clause).map(singular)
+    .filter((word) => word.length >= 4 && !genericWords.has(word)));
+  return evidence.find((item) => terms.some((clauseWords) => clauseWords.some((word) =>
+    evidenceWords(item.text).map(singular).includes(word)))) || null;
+}
+
 /** Pure scoring step: requirement vectors vs. resume vectors. */
 export function scoreAnalysis({ requirements, evidence, overallSimilarity }) {
   const rows = requirements.map((requirement) => {
@@ -152,15 +200,38 @@ export function scoreAnalysis({ requirements, evidence, overallSimilarity }) {
       if (similarity != null && (!best || similarity > best.similarity)) best = { item, similarity };
     }
     const similarity = best?.similarity ?? 0;
+    let status = best ? statusFor(similarity) : 'missing';
+    let matchMethod = 'embedding';
+    let support = status !== 'missing' ? best?.item : null;
+    if (status !== 'met') {
+      const degree = explicitDegreeEvidence(requirement.text, evidence);
+      if (degree) {
+        // A degree proves only that part of a conjunctive requirement.
+        status = /\band\b/i.test(requirement.text) ? 'partial' : 'met';
+        matchMethod = 'explicit';
+        support = degree;
+      } else if (status === 'missing') {
+        const related = relatedTextEvidence(requirement.text, evidence, similarity);
+        if (related) {
+          status = 'partial';
+          matchMethod = 'explicit';
+          support = related;
+        }
+      }
+    }
+    const rowCredit = status === 'met' && matchMethod === 'explicit' ? 1
+      : status === 'partial' && matchMethod === 'explicit' ? Math.max(0.5, credit(similarity))
+        : credit(similarity);
     return {
       text: requirement.text,
       source: requirement.source,
       weight: requirement.weight,
       similarity: Math.round(similarity * 1000) / 1000,
-      credit: Math.round(credit(similarity) * 1000) / 1000,
-      status: best ? statusFor(similarity) : 'missing',
-      evidence: best && statusFor(similarity) !== 'missing' ? best.item.text : null,
-      evidenceType: best && statusFor(similarity) !== 'missing' ? best.item.type : null,
+      credit: Math.round(rowCredit * 1000) / 1000,
+      status,
+      matchMethod,
+      evidence: support?.text || null,
+      evidenceType: support?.type || null,
     };
   });
 
@@ -211,7 +282,7 @@ const VECTOR_CACHE_LIMIT = 5000;
 async function embedOne(ai, text) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const result = await ai.models.embedContent({ model: EMBEDDING_MODEL, contents: text });
+      const result = await ai.models.embedContent({ model: EMBEDDING_MODEL, contents: normalizeForEmbedding(text) });
       const values = result?.embeddings?.[0]?.values;
       if (!Array.isArray(values) || !values.length) throw new Error('Embedding service returned no vector.');
       return values;
@@ -225,7 +296,8 @@ async function embedOne(ai, text) {
 }
 
 async function embedTexts(ai, texts) {
-  const missing = [...new Set(texts)].filter((text) => !vectorCache.has(text));
+  const normalizedTexts = texts.map(normalizeForEmbedding);
+  const missing = [...new Set(normalizedTexts)].filter((text) => !vectorCache.has(text));
   let next = 0;
   const worker = async () => {
     while (next < missing.length) {
@@ -237,13 +309,16 @@ async function embedTexts(ai, texts) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(EMBED_CONCURRENCY, missing.length) }, worker));
-  return texts.map((text) => vectorCache.get(text));
+  return normalizedTexts.map((text) => vectorCache.get(text));
 }
 
-function inputHash(jobList, evidence) {
+function inputHash(job, jobList, evidence, resumeEmbedding) {
   const { maxEvidence, ...settings } = MATCH_SETTINGS; // eslint-disable-line no-unused-vars
   return createHash('sha256').update(JSON.stringify({
     v: ANALYSIS_VERSION, model: EMBEDDING_MODEL, settings,
+    title: job.title,
+    jobEmbedding: job.job_embedding,
+    resumeEmbedding,
     job: jobList.map(({ text, source }) => [text, source]),
     resume: evidence.map(({ text, type }) => [text, type]),
   })).digest('hex');
@@ -283,7 +358,7 @@ export async function analyzeJobsForCandidate({ supabase, ai, candidateId, jobId
     if (job.status && job.status !== 'active') continue;
     if (job.is_archived) continue;
     const items = jobItems(job);
-    const hash = inputHash(items, evidence);
+    const hash = inputHash(job, items, evidence, profile?.resume_embedding);
     const hit = cacheByJob.get(job.id);
     if (hit && hit.input_hash === hash) results[job.id] = toResult(hit);
     else pending.push({ job, items, hash });

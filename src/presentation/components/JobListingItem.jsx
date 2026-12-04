@@ -16,7 +16,7 @@ import { ShareButton, jobShareUrl } from './ShareButton';
 
 const formatPostedDate = (createdAt) => `Posted ${new Date(createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
 
-/** @param {{ job: JobListing, applicantCount: number, topMatch: string, isDarkMode: boolean, isPending: boolean, onReview: (job: JobListing) => void, onEdit: (job: JobListing) => void, onArchive: (job: JobListing) => void, onRestore: (job: JobListing) => void, onToggleHiring: (job: JobListing) => void }} props */
+/** @param {{ job: JobListing, applicantCount: number, topMatch: string, isDarkMode: boolean, isPending: boolean, onReview: (job: JobListing) => void, onEdit: (job: JobListing) => void, onClone: (job: JobListing) => void, onArchive: (job: JobListing) => void, onRestore: (job: JobListing) => void, onToggleHiring: (job: JobListing) => void }} props */
 export function JobListingItem({
   job,
   applicantCount,
@@ -25,6 +25,7 @@ export function JobListingItem({
   isPending,
   onReview,
   onEdit,
+  onClone,
   onArchive,
   onRestore,
   onToggleHiring,
@@ -80,9 +81,10 @@ export function JobListingItem({
           <div className={`text-xl font-bold ${isDarkMode ? 'text-[#4fa784]' : 'text-emerald-600'}`}>{topMatch}</div>
           <div className={`text-[10px] uppercase tracking-wider ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>top match</div>
         </div>
-        <div className="ml-auto grid w-full grid-cols-2 gap-2 sm:w-[392px] sm:grid-cols-4">
+        <div className="ml-auto grid w-full grid-cols-2 gap-2 sm:w-[490px] sm:grid-cols-5">
           <button type="button" onClick={() => onReview(job)} className={actionBtn}>Review</button>
           <button type="button" onClick={() => onEdit(job)} className={actionBtn}>Edit</button>
+          <button type="button" onClick={() => onClone(job)} className={actionBtn}>Duplicate</button>
           {!isArchived && (
             <ShareButton url={jobShareUrl(job.id)} title={job.title} text={`We're hiring: ${job.title}. Apply on ResuMatch.`}
               isDarkMode={isDarkMode} className={actionBtn} />

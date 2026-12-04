@@ -25,7 +25,7 @@ export function useUnreadMessageCount(userId) {
     refresh();
     const channel = supabase
       .channel(channelName(`unread-${userId}`))
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `recipient_id=eq.${userId}` }, refresh)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, refresh)
       .subscribe();
     window.addEventListener(MESSAGES_CHANGED_EVENT, refresh);
     window.addEventListener('focus', refresh);
@@ -58,7 +58,7 @@ export function useConversations(userId) {
     refresh();
     const channel = supabase
       .channel(channelName(`conversations-${userId}`))
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `recipient_id=eq.${userId}` }, refresh)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, refresh)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'applications' }, refresh)
       .subscribe();
     window.addEventListener(MESSAGES_CHANGED_EVENT, refresh);
@@ -79,7 +79,7 @@ export async function fetchConversation(applicationId) {
 }
 
 /** Messages in one conversation, live, with send and auto mark-as-read. */
-export function useThread(applicationId, userId, initialStatus) {
+export function useThread(applicationId, userId, initialStatus, candidateId = null) {
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
@@ -112,8 +112,10 @@ export function useThread(applicationId, userId, initialStatus) {
     refreshStatus();
     const refreshReceipts = async () => {
       if (document.hidden) return;
-      const { data } = await supabase.from('messages').select('id, read_at')
-        .eq('application_id', applicationId).eq('sender_id', userId).not('read_at', 'is', null);
+      let query = supabase.from('messages').select('id, read_at')
+        .eq('application_id', applicationId).not('read_at', 'is', null);
+      query = candidateId ? query.neq('sender_id', candidateId) : query.eq('sender_id', userId);
+      const { data } = await query;
       if (cancelled || !data?.length) return;
       const byId = new Map(data.map((item) => [item.id, item.read_at]));
       setMessages((current) => current.map((item) => byId.has(item.id) && item.read_at !== byId.get(item.id)
@@ -155,7 +157,7 @@ export function useThread(applicationId, userId, initialStatus) {
       window.removeEventListener('focus', refreshReceipts);
       supabase.removeChannel(channel);
     };
-  }, [applicationId, userId, markRead, initialStatus]);
+  }, [applicationId, userId, markRead, initialStatus, candidateId]);
 
   const send = useCallback(async (text) => {
     const body = String(text || '').trim();

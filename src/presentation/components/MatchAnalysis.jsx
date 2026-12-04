@@ -21,9 +21,9 @@ function headlineExplanation(job, analysis, recruiter) {
     return 'There is no match score for this job yet. Either it was not in your top recommendations, or your profile does not have enough parsed resume data to compare.';
   }
   if (recruiter) {
-    return `Each requirement in this posting was compared with every skill, duty and qualification on the candidate's resume using AI embeddings. The ${analysis.score}% mostly reflects how many requirements have close evidence on their resume.`;
+    return `Each requirement in this posting was compared with the candidate's skills, duties and qualifications using AI embeddings and explicit resume evidence. The ${analysis.score}% mostly reflects how many requirements have supporting evidence.`;
   }
-  return `Each requirement in this posting was compared with every skill, duty and qualification on your resume using AI embeddings. Your ${analysis.score}% mostly reflects how many requirements have close evidence on your resume.`;
+  return `Each requirement in this posting was compared with your skills, duties and qualifications using AI embeddings and explicit resume evidence. Your ${analysis.score}% mostly reflects how many requirements have supporting evidence.`;
 }
 
 function RequirementRow({ row, isDarkMode, whose = 'your' }) {
@@ -36,9 +36,11 @@ function RequirementRow({ row, isDarkMode, whose = 'your' }) {
           <p className={`text-sm leading-snug ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{row.text}</p>
           <p className={`mt-1 text-xs leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
             <span className="font-semibold">{status.label}</span>
-            {' · '}{row.status === 'missing'
-              ? `closest line on ${whose} resume is only ${pct(row.similarity)}% similar (73% needed)`
-              : `${pct(row.similarity)}% similar to ${whose} resume`}
+            {' · '}{row.matchMethod === 'explicit'
+              ? row.status === 'met' ? `matching qualification found on ${whose} resume` : `related wording found on ${whose} resume`
+              : row.status === 'missing'
+                ? `closest line on ${whose} resume is only ${pct(row.similarity)}% similar (73% needed)`
+                : `${pct(row.similarity)}% similar to ${whose} resume`}
             {row.source === 'description' && ' · from job description'}
           </p>
           {row.evidence && (

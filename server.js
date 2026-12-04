@@ -3,12 +3,13 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
-import { analyzeJobsForCandidate } from './matchAnalysis.js';
+import { analyzeJobsForCandidate, jobEmbeddingText } from './matchAnalysis.js';
 import { EXPERIENCE_LEVELS, JOB_CATEGORIES, SALARY_MAX_ALLOWED } from './src/data/jobOptions.js';
 import { validateJobFields, validateSalary } from './src/data/validation.js';
 import dns from 'node:dns';
 import { createLoginHandler } from './loginLimiter.js';
 import { createParseResumeHandler } from './resumeParser.js';
+import { paginationParams } from './src/data/pagination.js';
 
 // Prefer IPv4 when a host has both IPv4 and IPv6 addresses. Flaky home IPv6
 // otherwise causes intermittent "fetch failed" errors when calling Gemini.
@@ -58,18 +59,14 @@ const requireUser = async (req, res, next) => {
 
   const { data, error } = await supabase.auth.getUser(token);
   if (error || !data?.user) return res.status(401).json({ success: false, message: 'Your session has expired. Please sign in again.' });
+  if (!data.user.email_confirmed_at) return res.status(403).json({ success: false, message: 'Confirm your email before using this account.' });
 
   req.user = data.user;
   next();
 };
 
-const requireRecruiter = (req, res, next) => {
-  if (req.user?.user_metadata?.role !== 'recruiter') {
-    return res.status(403).json({ success: false, message: 'Only recruiter accounts can manage job listings.' });
-  }
-  next();
-};
-
+const requireRecruiter = (req, res, next) => req.user?.user_metadata?.role === 'recruiter'
+  ? next() : res.status(403).json({ success: false, message: 'Only recruiter accounts can manage jobs.' });
 const JOB_FIELDS = ['title', 'location', 'work_type', 'employment_type', 'description', 'requirements'];
 const HIRING_STATUSES = ['open', 'closed'];
 
@@ -106,7 +103,7 @@ const pickJobFields = (body = {}) => {
 };
 
 const embedJob = async ({ title, work_type, employment_type, description, requirements }) => {
-  const textToEmbed = `Job Title: ${title}. Work Type: ${work_type}, ${employment_type}. Description: ${description || ''}. Requirements: ${requirements || ''}`;
+  const textToEmbed = jobEmbeddingText({ title, work_type, employment_type, description, requirements });
   const embeddingResult = await ai.models.embedContent({
     model: 'gemini-embedding-2',
     contents: textToEmbed
@@ -138,18 +135,15 @@ app.post('/api/post-job', requireUser, requireRecruiter, async (req, res) => {
   try {
     const vectorArray = await embedJob(job);
 
+    const payload = {
+      ...job,
+      recruiter_id: req.user.id,
+      status: 'active', hiring_status: 'open', is_archived: false,
+      archived_at: null, closed_at: null, job_embedding: vectorArray,
+    };
     const { data, error } = await supabase
       .from('job_postings')
-      .insert([{
-        ...job,
-        recruiter_id: req.user.id, // taken from the verified token, not the request body
-        status: 'active',
-        hiring_status: 'open',
-        is_archived: false,
-        archived_at: null,
-        closed_at: null,
-        job_embedding: vectorArray
-      }])
+      .insert([payload])
       .select()
       .single();
 
@@ -171,20 +165,23 @@ app.get('/api/jobs', requireUser, requireRecruiter, async (req, res) => {
   }
 
   try {
+    const { page, pageSize, from, to } = paginationParams(req.query.page, req.query.limit);
     let query = supabase
       .from('job_postings')
-      .select('*')
+      .select('*', { count: 'exact' })
       .eq('recruiter_id', req.user.id)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .range(from, to);
 
     if (status === 'open') query = query.eq('is_archived', false).eq('hiring_status', 'open');
     if (status === 'closed') query = query.eq('is_archived', false).eq('hiring_status', 'closed');
     if (status === 'archived') query = query.eq('is_archived', true);
     if (status === 'all') query = query.eq('is_archived', false);
 
-    const { data, error } = await query;
+    const { data, error, count } = await query;
     if (error) throw new Error(`Database query failed: ${error.message}`);
-    res.json({ success: true, data });
+    res.json({ success: true, data, page, pageSize, totalCount: count || 0,
+      hasMore: to + 1 < (count || 0) });
   } catch (error) {
     console.error('Job List Error:', error);
     res.status(500).json({ success: false, message: 'Unable to load job listings.' });
@@ -250,7 +247,7 @@ app.put('/api/jobs/:id', requireUser, requireRecruiter, async (req, res) => {
     if (findError) throw new Error(findError.message);
     if (!existing) return res.status(404).json({ success: false, message: 'Job listing not found.' });
     if (existing.recruiter_id !== req.user.id) {
-      return res.status(403).json({ success: false, message: 'You can only edit your own listings.' });
+      return res.status(403).json({ success: false, message: 'This listing belongs to another company workspace.' });
     }
 
     const merged = { ...existing, ...updates };

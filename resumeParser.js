@@ -3,6 +3,7 @@
 // to do next: { success: false, code, message, nextStep, retryable }.
 import { filterResumeSkills } from './src/data/skillFilters.js';
 import { validateLocation, validatePhone } from './src/data/validation.js';
+import { resumeEmbeddingText } from './embeddingText.js';
 
 export const MAX_RESUME_BYTES = 10 * 1024 * 1024;
 const PARSE_MODEL = 'gemini-3.6-flash';
@@ -222,7 +223,7 @@ export function createParseResumeHandler({ supabase, ai }) {
         [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
       structuredData = interpretReply(response?.text, { encrypted });
 
-      const textToEmbed = `Skills: ${structuredData.skills.join(', ')}. Experience: ${JSON.stringify(structuredData.experience)}`;
+      const textToEmbed = resumeEmbeddingText(structuredData);
       const embeddingResult = await withRetries(() => ai.models.embedContent({ model: EMBEDDING_MODEL, contents: textToEmbed }));
       vectorArray = embeddingResult?.embeddings?.[0]?.values;
       if (!Array.isArray(vectorArray)) throw new Error('Embedding service returned no vector.');

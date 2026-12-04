@@ -41,7 +41,7 @@ Deno.serve(async (req) => {
     return json({ error: "Invalid JSON" }, 400);
   }
 
-  const allowed = [...CANDIDATE_EMAIL_TYPES, ...(env("EMAIL_RECRUITER_NOTIFICATIONS") === "true" ? RECRUITER_EMAIL_TYPES : [])];
+  const allowed = [...CANDIDATE_EMAIL_TYPES, "new_message", ...(env("EMAIL_RECRUITER_NOTIFICATIONS") === "true" ? RECRUITER_EMAIL_TYPES : [])];
   if (!allowed.includes(notification.type)) return json({ skipped: `type ${notification.type} is not emailed` });
 
   const missing = ["EMAILJS_SERVICE_ID", "EMAILJS_PUBLIC_KEY", "EMAILJS_PRIVATE_KEY", "EMAILJS_NOTIFICATION_TEMPLATE_ID", "APP_URL"]
@@ -56,6 +56,15 @@ Deno.serve(async (req) => {
   });
 
   try {
+    const { data: preferences, error: preferencesError } = await supabase
+      .from("notification_preferences")
+      .select("application_emails,message_emails")
+      .eq("user_id", notification.user_id)
+      .maybeSingle();
+    if (preferencesError) throw preferencesError;
+    if (notification.type === "new_message" && preferences?.message_emails === false) return json({ skipped: "message emails disabled" });
+    if (notification.type !== "new_message" && preferences?.application_emails === false) return json({ skipped: "application emails disabled" });
+
     const { data: userData, error: userError } = await supabase.auth.admin.getUserById(notification.user_id);
     const email = userData?.user?.email;
     if (userError || !email) throw new Error(`No email for user ${notification.user_id}: ${userError?.message ?? "not found"}`);

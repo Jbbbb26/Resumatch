@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../../../supabaseClient.js';
+import { fetchPublicEmployers } from '../../data/services/publicData.js';
 
 const STEPS = ['Applied', 'Screening', 'Interview', 'Offer', 'Hired'];
 const REAPPLY_COOLDOWN_DAYS = 30;
@@ -60,7 +61,7 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
       setApplication(data);
       const recruiterId = data.job_postings?.recruiter_id;
       if (recruiterId) {
-        const { data: employer } = await supabase.from('employers').select('companyName').eq('id', recruiterId).maybeSingle();
+        const [employer] = await fetchPublicEmployers([recruiterId]);
         if (!cancelled) setCompanyName(employer?.companyName || '');
       }
       setIsLoading(false);

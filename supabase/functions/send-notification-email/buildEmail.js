@@ -40,7 +40,9 @@ function formatWhen(iso, timeZone) {
 export function buildNotificationEmail({ notification, application, companyName, jobTitle, recipientName, appUrl, timeZone = 'Asia/Manila' }) {
   const base = String(appUrl || '').replace(/\/$/, '');
   const isRecruiterNotice = ['new_applicant', 'reapplied', 'withdrawn'].includes(notification.type);
-  const actionUrl = isRecruiterNotice
+  const actionUrl = notification.type === 'new_message' && notification.application_id
+    ? `${base}/messages?application=${encodeURIComponent(notification.application_id)}`
+    : isRecruiterNotice
     ? `${base}/recruiter-dashboard`
     : notification.application_id
       ? `${base}/candidate-dashboard?application=${encodeURIComponent(notification.application_id)}`
@@ -77,7 +79,10 @@ export function buildNotificationEmail({ notification, application, companyName,
   const interviewContent = notification.type === 'interview_updated'
     ? { subject: 'Your interview details were updated | ResuMatch', message: 'Your interview details have been updated. Open ResuMatch to review the latest schedule and instructions.' }
     : null;
-  const emailContent = statusContent || interviewContent;
+  const messageContent = notification.type === 'new_message'
+    ? { subject: 'New message about your application | ResuMatch', message: 'You have a new message in ResuMatch. Open the conversation to read and reply.' }
+    : null;
+  const emailContent = statusContent || interviewContent || messageContent;
 
   return {
     subject: emailContent?.subject || notification.title || 'ResuMatch update',
@@ -86,7 +91,7 @@ export function buildNotificationEmail({ notification, application, companyName,
     detailsHtml,
     detailsText,
     actionUrl,
-    actionLabel: isRecruiterNotice ? 'Open your pipeline' : 'View application',
+    actionLabel: notification.type === 'new_message' ? 'Open conversation' : isRecruiterNotice ? 'Open your pipeline' : 'View application',
   };
 }
 

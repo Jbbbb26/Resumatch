@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getCurrentUser, logoutUser } from '../../data/services/authService';
 import { apiFetch } from '../../data/services/apiClient';
@@ -234,6 +234,7 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
 /* ------------------------------------------------------------------ Review applications modal */
 
 function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
+  const PAGE_SIZE = 20;
   const navigate = useNavigate();
   const [applications, setApplications] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -243,24 +244,37 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
   // Per-requirement match breakdown (job_match_analysis), keyed by candidate_id.
   const [analysisByCandidate, setAnalysisByCandidate] = useState({});
   const [withdrawnCount, setWithdrawnCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
+  const loadMoreRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      setIsLoading(true);
+    const load = async (offset = 0) => {
+      if (offset) setLoadingMore(true);
+      else setIsLoading(true);
       setError('');
-      const { data, error: queryError } = await supabase
+      const [{ data, error: queryError, count }, withdrawn] = await Promise.all([supabase
         .from('applications')
-        .select('id, match_score, status, applied_at, candidate_id, applicant_details, candidate_profiles(firstName, lastName, email)')
+        .select('id, match_score, status, applied_at, candidate_id, applicant_details, candidate_profiles(firstName, lastName, email)', { count: 'exact' })
         .eq('job_id', job.id)
-        .order('match_score', { ascending: false });
+        .neq('status', 'Withdrawn')
+        .order('match_score', { ascending: false })
+        .order('applied_at', { ascending: false })
+        .range(offset, offset + PAGE_SIZE - 1),
+        offset ? Promise.resolve(null) : supabase.from('applications').select('id', { count: 'exact', head: true })
+          .eq('job_id', job.id).eq('status', 'Withdrawn')]);
       if (cancelled) return;
       if (queryError) setError(queryError.message);
       else {
-        setApplications((data || []).filter((app) => app.status !== 'Withdrawn'));
-        setWithdrawnCount((data || []).filter((app) => app.status === 'Withdrawn').length);
+        setApplications((current) => offset ? [...current, ...(data || [])] : (data || []));
+        setTotalCount(count || 0);
+        setHasMore(offset + (data || []).length < (count || 0));
+        if (withdrawn && !withdrawn.error) setWithdrawnCount(withdrawn.count || 0);
       }
       setIsLoading(false);
+      setLoadingMore(false);
 
       const candidateIds = [...new Set((data || []).map((app) => app.candidate_id).filter(Boolean))];
       if (queryError || !candidateIds.length) return;
@@ -283,6 +297,7 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
       }])));
     };
     load();
+    loadMoreRef.current = load;
     return () => { cancelled = true; };
   }, [job.id]);
 
@@ -298,7 +313,7 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
               <div className={`mb-1 text-xs font-semibold uppercase tracking-wider ${isDarkMode ? 'text-[#4fa784]' : 'text-emerald-600'}`}>Applications</div>
               <h2 className={`text-2xl font-serif font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{job.title}</h2>
               <p className={`mt-1 text-sm ${muted}`}>
-                {isLoading ? 'Loading applicants...' : `${applications.length} ${applications.length === 1 ? 'candidate' : 'candidates'}, ranked by match score${withdrawnCount ? ` · ${withdrawnCount} withdrew` : ''}`}
+                {isLoading ? 'Loading applicants...' : `${totalCount} ${totalCount === 1 ? 'candidate' : 'candidates'}, ranked by match score${withdrawnCount ? ` · ${withdrawnCount} withdrew` : ''}`}
               </p>
             </div>
             <CloseButton onClick={onClose} isDarkMode={isDarkMode} />
@@ -440,6 +455,11 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                 })}
               </ul>
             )}
+            {hasMore && !isLoading && <button type="button" disabled={loadingMore}
+              onClick={() => loadMoreRef.current?.(applications.length)}
+              className="mt-4 w-full rounded-xl border border-[#ea6036]/40 px-4 py-2 text-sm font-semibold text-[#ea6036] hover:bg-[#ea6036]/5 disabled:opacity-50">
+              {loadingMore ? 'Loading…' : 'Load more applicants'}
+            </button>}
           </div>
         </div>
       </div>
@@ -636,6 +656,8 @@ function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
 /* ------------------------------------------------------------------ Job Listings page: review, edit, delete */
 function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
   const [editingJob, setEditingJob] = useState(null);
+  const [cloningJob, setCloningJob] = useState(null);
+  const [pendingCloneId, setPendingCloneId] = useState(null);
   const [form, setForm] = useState(emptyJobForm);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState(null);
@@ -647,6 +669,10 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
     statusFilter,
     setStatusFilter,
     isLoading,
+    isLoadingMore,
+    hasMore,
+    totalCount,
+    loadMore,
     error,
     clearError,
     pendingJobIds,
@@ -656,31 +682,50 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
     reload,
   } = useJobListings({ setDashboardJobs: setJobs });
 
-  const openEdit = (job) => {
-    setForm({
+  const fillFromJob = (job) => ({
       title: job.title || '', location: job.location || '', work_type: job.work_type || 'Remote',
       employment_type: job.employment_type || 'Full-time', description: job.description || '', requirements: job.requirements || '',
       experience_level: job.experience_level || '', job_category: job.job_category || '',
       salary_min: job.salary_min ?? '', salary_max: job.salary_max ?? '',
     });
+  const openEdit = (job) => {
+    setForm(fillFromJob(job));
     setMessage(null);
     setEditingJob(job);
   };
-  const closeForm = () => { setEditingJob(null); };
+  const openClone = (job) => {
+    setForm({ ...fillFromJob(job), title: `${job.title} (copy)` });
+    setMessage(null);
+    setPendingCloneId(null);
+    setCloningJob(job);
+  };
+  const closeForm = () => { setEditingJob(null); setCloningJob(null); setPendingCloneId(null); };
 
   const handleSubmit = async (_event, attachmentState) => {
     setIsSubmitting(true);
     setMessage(null);
     try {
-      const result = await saveJob({ mode: 'edit', jobId: editingJob.id, form });
-      if (!result.success) {
-        setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
-        return false;
+      let targetJobId = editingJob?.id || pendingCloneId;
+      if (!targetJobId) {
+        const result = await saveJob({ mode: 'create', form });
+        if (!result.success) {
+          setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
+          return false;
+        }
+        targetJobId = result.data.id;
+        setPendingCloneId(targetJobId);
+        setJobs((current) => [result.data, ...current]);
+      } else if (editingJob) {
+        const result = await saveJob({ mode: 'edit', jobId: editingJob.id, form });
+        if (!result.success) {
+          setMessage({ type: 'error', text: result.message || 'Something went wrong. Please try again.' });
+          return false;
+        }
+        setJobs((current) => current.map((job) => (job.id === editingJob.id ? result.data : job)));
       }
-      setJobs((current) => current.map((job) => (job.id === editingJob.id ? result.data : job)));
 
       if (attachmentState.files.some((entry) => entry.status !== 'uploaded')) {
-        const uploadResult = await attachmentState.uploadAttachments(editingJob.id, attachmentState.files);
+        const uploadResult = await attachmentState.uploadAttachments(targetJobId, attachmentState.files);
         if (!uploadResult.success) {
           setMessage({ type: 'error', text: uploadResult.error || attachmentState.error || 'Some attachments failed to upload. Retry the failed files.' });
           return false;
@@ -688,7 +733,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
       }
 
       await reload();
-      setEditingJob(null);
+      closeForm();
       return true;
     } finally {
       setIsSubmitting(false);
@@ -726,7 +771,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
 
       <div className={`rounded-2xl border p-6 transition-colors ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-white shadow-sm'}`}>
         <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
-          <h2 className={`text-lg font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>All listings ({visibleJobs.length})</h2>
+          <h2 className={`text-lg font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>All listings ({totalCount})</h2>
           <div className={`inline-flex flex-wrap gap-1 rounded-xl p-1 ${isDarkMode ? 'bg-[#0a121c]' : 'bg-slate-100'}`} role="group" aria-label="Filter job listings">
             {JOB_STATUS_FILTERS.map((filter) => (
               <button
@@ -743,7 +788,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
         </div>
         {isLoading ? (
           <p role="status" className={`py-8 text-center text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Loading listings…</p>
-        ) : error ? (
+        ) : error && visibleJobs.length === 0 ? (
           <div className={`py-8 text-center text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
             <p>Listings could not be loaded.</p>
             <button type="button" onClick={reload} className="mt-2 font-bold text-[#ea6036] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ea6036]">Try again</button>
@@ -762,17 +807,22 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
                 isPending={pendingJobIds.includes(job.id)}
                 onReview={setReviewJob}
                 onEdit={openEdit}
+                onClone={openClone}
                 onArchive={setJobToArchive}
                 onRestore={handleRestore}
                 onToggleHiring={toggleHiring}
               />
             ))}
+            {hasMore && <button type="button" onClick={loadMore} disabled={isLoadingMore}
+              className="mx-auto mt-5 rounded-xl border border-slate-300 px-5 py-2 text-sm font-bold text-[#ea6036] disabled:opacity-50">
+              {isLoadingMore ? 'Loading…' : 'Load more listings'}
+            </button>}
           </div>
         )}
       </div>
 
-      {editingJob && (
-        <JobFormModal mode="edit" form={form} setForm={setForm} jobId={editingJob.id} recruiterId={user.id} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
+      {(editingJob || cloningJob) && (
+        <JobFormModal mode={editingJob ? 'edit' : 'create'} form={form} setForm={setForm} jobId={editingJob?.id || pendingCloneId} recruiterId={user.id} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
       )}
       {jobToArchive && (
         <ConfirmDialog
@@ -798,52 +848,47 @@ export default function RecruiterDashboard() {
   const [isDarkMode, setIsDarkMode] = useTheme();
   const [view, setView] = useState(() => new URLSearchParams(window.location.search).get('view') === 'pipeline' ? 'pipeline' : 'home');
   const [user, setUser] = useState(null);
-  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
-
+  const [isCompanyProfileOpen, setCompanyProfileOpen] = useState(false);
+  const dashboardRequest = useRef(0);
   const [jobs, setJobs] = useState([]);
   const [applicants, setApplicants] = useState([]);
 
   useEffect(() => {
     getCurrentUser().then((response) => {
-      if (!response.success || !response.data) {
-        navigate('/login');
-      } else if (response.data.user_metadata?.role !== 'recruiter') {
-        navigate('/candidate-dashboard');
-      } else {
-        const metadata = response.data.user_metadata || {};
-        const cleanName = (metadata.full_name || response.data.email?.split('@')[0] || 'Recruiter').trim();
-        const nameParts = cleanName.split(/\s+/);
-        const initials = nameParts.length > 1
-          ? `${nameParts[0][0] || ''}${nameParts[nameParts.length - 1][0] || ''}`.toUpperCase()
-          : cleanName.substring(0, 2).toUpperCase();
-
-        setUser({ id: response.data.id, name: cleanName, email: response.data.email, initials });
-        loadDashboardData(response.data.id);
-      }
+      if (!response.success || !response.data) { navigate('/login'); return; }
+      if (response.data.user_metadata?.role !== 'recruiter') { navigate('/candidate-dashboard'); return; }
+      const metadata = response.data.user_metadata || {};
+      const cleanName = (metadata.full_name || response.data.email?.split('@')[0] || 'Recruiter').trim();
+      const nameParts = cleanName.split(/\s+/);
+      const initials = nameParts.length > 1
+        ? `${nameParts[0][0] || ''}${nameParts[nameParts.length - 1][0] || ''}`.toUpperCase()
+        : cleanName.substring(0, 2).toUpperCase();
+      setUser({ id: response.data.id, role: 'recruiter', name: cleanName,
+        email: response.data.email, initials });
+      loadDashboardData(response.data.id);
     });
   }, [navigate]);
-
   const loadDashboardData = async (userId) => {
+    const requestId = ++dashboardRequest.current;
     setIsLoading(true);
-
-    const { data: fetchedJobs } = await supabase
-      .from('job_postings')
-      .select('*')
-      .eq('recruiter_id', userId)
-      .eq('is_archived', false)
-      .order('created_at', { ascending: false });
-    if (fetchedJobs) setJobs(fetchedJobs);
-
-    const { data: fetchedApps, error: appsError } = await supabase
-      .from('applications')
-      .select(APPLICATION_SELECT)
-      .eq('job_postings.recruiter_id', userId)
-      .order('match_score', { ascending: false });
-
-    if (appsError) console.error('Supabase Query Error:', appsError.message);
-    else if (fetchedApps) setApplicants(fetchedApps.filter((app) => app.status !== 'Withdrawn'));
-
-    setIsLoading(false);
+    try {
+      const [jobResult, applicationResult] = await Promise.all([
+        supabase.from('job_postings').select('*').eq('recruiter_id', userId)
+          .eq('is_archived', false).order('created_at', { ascending: false }),
+        supabase.from('applications').select(APPLICATION_SELECT)
+          .eq('job_postings.recruiter_id', userId)
+          .order('match_score', { ascending: false }),
+      ]);
+      if (requestId !== dashboardRequest.current) return;
+      if (jobResult.error) throw jobResult.error;
+      if (applicationResult.error) throw applicationResult.error;
+      setJobs(jobResult.data || []);
+      setApplicants((applicationResult.data || []).filter((app) => app.status !== 'Withdrawn'));
+    } catch (error) {
+      if (requestId === dashboardRequest.current) console.error('Recruiter dashboard load error:', error);
+    } finally {
+      if (requestId === dashboardRequest.current) setIsLoading(false);
+    }
   };
 
   const handleLogout = async () => {
@@ -858,7 +903,7 @@ export default function RecruiterDashboard() {
           <circle className="opacity-20" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
           <path className="opacity-100" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
-        <p className={`text-sm font-medium animate-pulse ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Loading workspace...</p>
+        <p className={`text-sm font-medium animate-pulse ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Loading dashboard...</p>
       </div>
     );
   }
@@ -881,7 +926,7 @@ export default function RecruiterDashboard() {
         user={user}
         isDarkMode={isDarkMode}
         toggleTheme={() => setIsDarkMode(!isDarkMode)}
-        openProfile={() => setIsProfileModalOpen(true)}
+        openProfile={() => setCompanyProfileOpen(true)}
         logout={handleLogout}
         onNotificationSelect={() => setView('pipeline')}
         onHome={() => { setView('home'); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
@@ -892,14 +937,8 @@ export default function RecruiterDashboard() {
           {content}
         </main>
       </div>
-
-      {isProfileModalOpen && (
-        <CompanyProfileModal
-          user={user}
-          isDarkMode={isDarkMode}
-          onClose={() => setIsProfileModalOpen(false)}
-        />
-      )}
+      {isCompanyProfileOpen && <CompanyProfileModal user={user} isDarkMode={isDarkMode}
+        onClose={() => setCompanyProfileOpen(false)} />}
     </div>
   );
 }

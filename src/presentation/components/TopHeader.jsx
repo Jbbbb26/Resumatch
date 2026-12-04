@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ChangePasswordModal } from './ChangePasswordModal';
+import { EmailPreferencesModal } from './EmailPreferencesModal';
 import { useUnreadMessageCount } from '../../hooks/useMessages';
 import AppIcon from '../../../assets/Icon.png';
 import { NotificationBell } from './NotificationBell';
@@ -19,6 +20,7 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
   const [isConfirmingLogout, setIsConfirmingLogout] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [isEmailPreferencesOpen, setEmailPreferencesOpen] = useState(false);
   const [passwordNeedsCurrent, setPasswordNeedsCurrent] = useState(true);
   const unreadMessages = useUnreadMessageCount(user?.id);
 
@@ -148,6 +150,12 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
                     </div>
                   </button>
                   {user?.id && (
+                    <button type="button" onClick={() => { setIsDropdownOpen(false); setEmailPreferencesOpen(true); }}
+                      className={`w-full px-5 py-2.5 text-left text-sm ${isDarkMode ? 'text-slate-200 hover:bg-white/5' : 'text-slate-700 hover:bg-slate-50'}`}>
+                      Email preferences
+                    </button>
+                  )}
+                  {user?.id && (
                     <button
                       type="button"
                       onClick={openPasswordForm}
@@ -178,6 +186,8 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
       {isChangingPassword && (
         <ChangePasswordModal isDarkMode={isDarkMode} needsCurrent={passwordNeedsCurrent} onClose={() => setIsChangingPassword(false)} />
       )}
+      {isEmailPreferencesOpen && user?.id && <EmailPreferencesModal userId={user.id} isDarkMode={isDarkMode}
+        onClose={() => setEmailPreferencesOpen(false)} />}
       {isConfirmingLogout && (
         <ConfirmDialog
           title="Log out of ResuMatch?"

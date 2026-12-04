@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../../../../supabaseClient.js';
 import { PIPELINE_STAGES, getPipelinePerson } from '../../../data/pipelineStages';
+import { resumeStoragePath } from '../../../data/resumeAccess';
 
 const stageLabel = (stage) => PIPELINE_STAGES.find((item) => item.id === stage)?.label || stage || 'Unknown';
 
@@ -15,6 +16,7 @@ export function CandidateDrawer({ application, isDarkMode, onClose, onSaveNotes,
   const [notes, setNotes] = useState(application.notes || '');
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
+  const [resumeError, setResumeError] = useState('');
   const closeButtonRef = useRef(null);
   const person = getPipelinePerson(application);
   const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500';
@@ -51,11 +53,7 @@ export function CandidateDrawer({ application, isDarkMode, onClose, onSaveNotes,
     ? application.applicant_details : null;
   const resumeValue = submittedDetails?.resumeFilePath || submittedDetails?.resumeFileUrl
     || person.candidate.resumeFileUrl || person.candidate.resume_file_url;
-  const resumeUrl = resumeValue
-    ? (/^https?:\/\//i.test(resumeValue)
-      ? resumeValue
-      : supabase.storage.from('resumes').getPublicUrl(resumeValue).data.publicUrl)
-    : null;
+  const resumePath = resumeStoragePath(resumeValue);
   const matchBreakdown = application.match_breakdown || application.match_details;
 
   const handleSaveNotes = async () => {
@@ -64,6 +62,21 @@ export function CandidateDrawer({ application, isDarkMode, onClose, onSaveNotes,
     const success = await onSaveNotes(application.id, notes);
     setSaveMessage(success ? 'Notes saved.' : 'Unable to save notes.');
     setIsSaving(false);
+  };
+
+  const openResume = async () => {
+    if (!resumePath) return;
+    setResumeError('');
+    const preview = window.open('about:blank', '_blank');
+    if (!preview) { setResumeError('Allow pop-ups to view this resume.'); return; }
+    preview.opener = null;
+    const { data, error } = await supabase.storage.from('resumes').createSignedUrl(resumePath, 60);
+    if (error || !data?.signedUrl) {
+      preview.close();
+      setResumeError('This resume could not be opened. Please try again.');
+      return;
+    }
+    preview.location = data.signedUrl;
   };
 
   return (
@@ -97,18 +110,19 @@ export function CandidateDrawer({ application, isDarkMode, onClose, onSaveNotes,
             <Link to={messageHref || `/messages?application=${application.id}`} className={`mt-4 mr-2 inline-flex rounded-xl border px-4 py-2 text-sm font-bold ${isDarkMode ? 'border-white/15 text-white hover:bg-white/5' : 'border-slate-300 text-slate-700 hover:bg-white'}`}>
               Message candidate
             </Link>
-            {resumeUrl && (
-              <a href={resumeUrl} target="_blank" rel="noreferrer" className="mt-4 inline-flex rounded-xl bg-[#ea6036] px-4 py-2 text-sm font-bold text-white hover:bg-[#d8552e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ea6036]">
+            {resumePath && (
+              <button type="button" onClick={openResume} className="mt-4 inline-flex rounded-xl bg-[#ea6036] px-4 py-2 text-sm font-bold text-white hover:bg-[#d8552e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ea6036]">
                 View resume
-              </a>
+              </button>
             )}
+            {resumeError && <p role="alert" className="mt-2 text-xs text-red-500">{resumeError}</p>}
             {matchBreakdown && (
               <div className={`mt-4 border-t pt-4 ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
                 <h4 className={`mb-2 text-xs font-bold uppercase tracking-wider ${muted}`}>Match breakdown</h4>
                 <pre className={`whitespace-pre-wrap break-words text-xs ${muted}`}>{typeof matchBreakdown === 'string' ? matchBreakdown : JSON.stringify(matchBreakdown, null, 2)}</pre>
               </div>
             )}
-            {!resumeUrl && <p className={`mt-3 text-xs ${muted}`}>No resume link is available on this profile.</p>}
+            {!resumePath && <p className={`mt-3 text-xs ${muted}`}>No resume link is available on this profile.</p>}
           </section>
 
           {submittedDetails && (

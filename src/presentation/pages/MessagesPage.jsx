@@ -8,6 +8,7 @@ import { buildPositionSummaries } from '../../data/messagePositions';
 import { PositionApplicantsPanel } from '../components/messages/PositionApplicantsPanel';
 import { useTheme } from '../../hooks/useTheme';
 import { messageDivider, seenAgo } from '../../data/messageTime';
+import { supabase } from '../../../supabaseClient.js';
 
 
 const timeLabel = (iso) => {
@@ -31,21 +32,44 @@ const dayLabel = (iso) => {
 const initialsOf = (name = '') => name.split(/\s+/).filter(Boolean).slice(0, 2).map((word) => word[0]).join('').toUpperCase() || '?';
 const statusLabel = (status) => (status === 'Rejected' ? 'Not selected' : status || 'Applied');
 
-function ConversationList({ conversations, positions, selectedId, selectedJobId, onSelect, onSelectJob, isLoading, positionsLoading, error, positionsError, isDarkMode, role }) {
+function ConversationList({ conversations, positions, selectedId, selectedJobId, onSelect, onSelectJob, isLoading, positionsLoading, error, positionsError, isDarkMode, role, userId }) {
   const [query, setQuery] = useState('');
+  const [matchingMessages, setMatchingMessages] = useState(new Map());
+  const [searchError, setSearchError] = useState('');
   const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500';
   const search = query.trim().toLowerCase();
+  useEffect(() => {
+    if (!userId || !search) { setMatchingMessages(new Map()); setSearchError(''); return undefined; }
+    setMatchingMessages(new Map());
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const literal = search.replace(/[\\%_]/g, '\\$&');
+      const { data, error: lookupError } = await supabase.from('messages')
+        .select('application_id,body')
+        .ilike('body', `%${literal}%`)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (cancelled) return;
+      setSearchError(lookupError ? 'Message search is unavailable right now.' : '');
+      const matches = new Map();
+      for (const item of data || []) if (!matches.has(item.application_id)) matches.set(item.application_id, item.body);
+      setMatchingMessages(matches);
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [search, userId]);
   const threads = role === 'recruiter' ? conversations.filter((item) => item.last_message_at) : conversations;
-  const visible = threads.filter((item) => `${item.other_name} ${item.job_title}`.toLowerCase().includes(search));
+  const visible = threads.filter((item) => `${item.other_name} ${item.job_title}`.toLowerCase().includes(search)
+    || matchingMessages.has(item.application_id));
   const visiblePositions = positions.filter((item) => item.title.toLowerCase().includes(search));
   return (
     <div className="flex min-h-0 flex-col">
       <div className={`border-b p-4 ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
         <h1 className={`mb-3 font-serif text-2xl font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Messages</h1>
-        <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={role === 'recruiter' ? 'Search positions or people' : 'Search conversations'} aria-label={role === 'recruiter' ? 'Search positions or people' : 'Search conversations'}
+        <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={role === 'recruiter' ? 'Search positions, people, or messages' : 'Search conversations or messages'} aria-label={role === 'recruiter' ? 'Search positions, people, or messages' : 'Search conversations or messages'}
           className={`w-full rounded-xl border px-3 py-2 text-sm outline-none focus:border-[#ea6036] ${isDarkMode ? 'border-white/10 bg-[#0a121c] text-white' : 'border-slate-300 bg-white text-slate-900'}`} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {searchError && <p role="alert" className="px-4 py-2 text-xs text-red-500">{searchError}</p>}
         {role === 'recruiter' && (
           <section aria-label="Positions" className={`border-b py-3 ${isDarkMode ? 'border-white/10' : 'border-slate-200'}`}>
             <h2 className={`px-4 pb-2 text-[11px] font-bold uppercase tracking-wider ${muted}`}>Positions</h2>
@@ -97,7 +121,7 @@ function ConversationList({ conversations, positions, selectedId, selectedJobId,
                         <span className={`block truncate text-xs ${muted}`}>{item.job_title}</span>
                         <span className="mt-0.5 flex items-center gap-2">
                           <span className={`min-w-0 flex-1 truncate text-xs ${unread ? (isDarkMode ? 'font-semibold text-slate-100' : 'font-semibold text-slate-800') : muted}`}>
-                            {item.last_message || 'No messages yet'}
+                            {matchingMessages.get(item.application_id) || item.last_message || 'No messages yet'}
                           </span>
                           {unread && <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#ea6036] px-1.5 text-[10px] font-bold text-white">{item.unread_count}</span>}
                         </span>
@@ -114,7 +138,9 @@ function ConversationList({ conversations, positions, selectedId, selectedJobId,
 }
 
 function Thread({ conversation, userId, isDarkMode, onBack, onPosition, positionId }) {
-  const { messages, isLoading, error, isSending, send, applicationStatus, readOnlyStatus } = useThread(conversation?.application_id, userId, conversation?.application_status);
+  const { messages, isLoading, error, isSending, send, applicationStatus, readOnlyStatus } = useThread(
+    conversation?.application_id, userId, conversation?.application_status,
+    conversation?.my_role === 'recruiter' ? conversation.other_user_id : null);
   const [draft, setDraft] = useState('');
   const bottomRef = useRef(null);
   const scrollRef = useRef(null);
@@ -174,9 +200,13 @@ function Thread({ conversation, userId, isDarkMode, onBack, onPosition, position
               Start the conversation about <strong>{conversation.job_title}</strong>. {conversation.my_role === 'candidate' ? 'The recruiter' : 'The candidate'} will see your message in their Messages.
             </p>
           ) : messages.map((message, index) => {
-            const mine = message.sender_id === userId;
+            const mine = conversation.my_role === 'recruiter'
+              ? message.sender_id !== conversation.other_user_id
+              : message.sender_id === userId;
             const divider = messageDivider(messages[index - 1]?.created_at, message.created_at);
-            const latestReadMine = mine && message.read_at && !messages.slice(index + 1).some((later) => later.sender_id === userId && later.read_at);
+            const latestReadMine = mine && message.read_at && !messages.slice(index + 1).some((later) =>
+              (conversation.my_role === 'recruiter' ? later.sender_id !== conversation.other_user_id : later.sender_id === userId)
+              && later.read_at);
             return (
               <div key={message.id}>
                 {divider && <div className={`my-4 flex items-center gap-3 text-center text-[11px] font-semibold ${muted}`}><span className={`h-px flex-1 ${isDarkMode ? 'bg-white/10' : 'bg-slate-200'}`} /><time dateTime={message.created_at}>{divider === 'day' ? `${dayLabel(message.created_at)} · ` : ''}{new Date(message.created_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time><span className={`h-px flex-1 ${isDarkMode ? 'bg-white/10' : 'bg-slate-200'}`} /></div>}
@@ -238,7 +268,8 @@ export default function MessagesPage() {
   const [extraConversation, setExtraConversation] = useState(null);
   const [selectError, setSelectError] = useState('');
   const { conversations, isLoading, error } = useConversations(user?.id);
-  const pipeline = usePipeline(user?.role === 'recruiter' ? user.id : null, { showArchived: true });
+  const pipeline = usePipeline(user?.role === 'recruiter' ? user.id : null,
+    { showArchived: true });
 
   const positions = useMemo(() => buildPositionSummaries(pipeline.jobs, pipeline.allApplications, conversations),
     [pipeline.jobs, pipeline.allApplications, conversations]);
@@ -247,7 +278,7 @@ export default function MessagesPage() {
 
   useEffect(() => {
     document.title = 'Messages | ResuMatch';
-    getCurrentUser().then((response) => {
+    getCurrentUser().then(async (response) => {
       if (!response.success || !response.data) { navigate('/login', { replace: true }); return; }
       const meta = response.data.user_metadata || {};
       const name = (meta.full_name || meta.name || response.data.email?.split('@')[0] || 'User').trim();
@@ -306,7 +337,7 @@ export default function MessagesPage() {
           <aside className={`min-h-0 md:flex md:flex-col md:border-r ${selectedId || selectedJobId ? 'hidden' : 'flex flex-col'} ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
             <ConversationList conversations={conversations} positions={positions} selectedId={selectedId} selectedJobId={selectedJobId}
               onSelect={select} onSelectJob={selectJob} isLoading={isLoading} positionsLoading={pipeline.loading}
-              error={error} positionsError={pipeline.error} isDarkMode={isDarkMode} role={user.role} />
+              error={error} positionsError={pipeline.error} isDarkMode={isDarkMode} role={user.role} userId={user.id} />
           </aside>
           <section className={`h-full min-h-0 flex-col ${selectedId || selectedJobId ? 'flex' : 'hidden md:flex'}`}>
             {selected ? (

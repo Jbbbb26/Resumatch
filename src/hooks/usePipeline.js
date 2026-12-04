@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
 import { PIPELINE_STAGES, STATUS_BY_STAGE, normalizePipelineStage, stageTransitionError } from '../data/pipelineStages';
+import { isRejectionReason } from '../data/rejectionReasons';
 
 const APPLICATION_SELECT = `
   *,
@@ -85,6 +86,10 @@ export function usePipeline(recruiterId, { showArchived = false } = {}) {
   const moveCandidate = useCallback(async (id, stage, details = {}) => {
     const extra = typeof details === 'string' ? { reason: details } : (details || {});
     const reason = extra.reason || '';
+    if (stage === 'rejected' && !isRejectionReason(reason)) {
+      setError('Choose a standard rejection reason before moving this applicant.');
+      return false;
+    }
     const current = applications.find((item) => item.id === id);
     if (!current) { setError('This application is no longer available. Refresh the pipeline.'); return false; }
     const transitionError = stageTransitionError(current.stage, stage, current.status);
