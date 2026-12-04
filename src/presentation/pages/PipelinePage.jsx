@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { getPipelinePerson } from '../../data/pipelineStages';
+import { getPipelinePerson, PIPELINE_STAGES } from '../../data/pipelineStages';
 import { usePipeline } from '../../hooks/usePipeline';
 import { CandidateDrawer } from '../components/pipeline/CandidateDrawer';
 import { PipelineBoard } from '../components/pipeline/PipelineBoard';
 import { PipelineToolbar } from '../components/pipeline/PipelineToolbar';
 import { RejectDialog } from '../components/pipeline/RejectDialog';
 import { InterviewDialog } from '../components/pipeline/InterviewDialog';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 function PipelineSkeleton({ isDarkMode }) {
   return (
@@ -24,37 +25,48 @@ export function PipelinePage({ user, isDarkMode }) {
   const pipeline = usePipeline(user?.id);
   const [selectedApplication, setSelectedApplication] = useState(null);
   const [rejectApplication, setRejectApplication] = useState(null);
+  // { application, isEdit } while the interview form is open.
   const [interviewRequest, setInterviewRequest] = useState(null);
+  const [pendingTransition, setPendingTransition] = useState(null);
+  const [isMoving, setIsMoving] = useState(false);
   const heading = isDarkMode ? 'text-white' : 'text-slate-900';
   const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500';
 
   const requestReject = (application) => setRejectApplication(application);
-  const confirmReject = async (details) => {
-    if (rejectApplication) {
-      await pipeline.moveCandidate(rejectApplication.id, 'rejected', details);
-      setRejectApplication(null);
-    }
+  const confirmReject = (details) => {
+    if (rejectApplication) setPendingTransition({ application: rejectApplication, stage: 'rejected', details });
+    setRejectApplication(null);
   };
 
-  const handleMove = (id, stage, details) => {
+  const handleMove = (id, stage) => {
+    const application = pipeline.allApplications.find((item) => item.id === id);
+    if (!application) return;
     if (stage === 'interview') {
-      const application = pipeline.allApplications.find((item) => item.id === id);
-      if (application && application.stage !== 'interview') {
-        setInterviewRequest({ application, isEdit: false });
-        return Promise.resolve(true);
-      }
+      setInterviewRequest({ application, isEdit: false });
+      return;
     }
-    return pipeline.moveCandidate(id, stage, details);
+    setPendingTransition({ application, stage, details: {} });
   };
 
   const confirmInterview = async (fields) => {
     if (!interviewRequest) return false;
     const { application, isEdit } = interviewRequest;
-    const ok = isEdit
-      ? await pipeline.updateInterview(application.id, fields)
-      : await pipeline.moveCandidate(application.id, 'interview', fields);
+    if (!isEdit) {
+      setInterviewRequest(null);
+      setPendingTransition({ application, stage: 'interview', details: fields });
+      return true;
+    }
+    const ok = await pipeline.updateInterview(application.id, fields);
     if (ok) setInterviewRequest(null);
     return ok;
+  };
+
+  const confirmTransition = async () => {
+    if (!pendingTransition) return;
+    setIsMoving(true);
+    const ok = await pipeline.moveCandidate(pendingTransition.application.id, pendingTransition.stage, pendingTransition.details);
+    setIsMoving(false);
+    if (ok) setPendingTransition(null);
   };
 
   return (
@@ -128,6 +140,13 @@ export function PipelinePage({ user, isDarkMode }) {
           onConfirm={confirmReject}
           onCancel={() => setRejectApplication(null)}
         />
+      )}
+      {pendingTransition && (
+        <ConfirmDialog title="Confirm stage change"
+          message={`Move ${getPipelinePerson(pendingTransition.application).name} from ${PIPELINE_STAGES.find((item) => item.id === pendingTransition.application.stage)?.label || pendingTransition.application.stage} to ${PIPELINE_STAGES.find((item) => item.id === pendingTransition.stage)?.label}? This stage change cannot be reversed.`}
+          confirmLabel="Confirm move" workingLabel="Moving…" isDarkMode={isDarkMode} isWorking={isMoving}
+          tone={pendingTransition.stage === 'rejected' ? 'danger' : 'primary'}
+          onConfirm={confirmTransition} onCancel={() => setPendingTransition(null)} />
       )}
     </section>
   );

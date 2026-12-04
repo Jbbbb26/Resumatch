@@ -7,6 +7,8 @@ const statusStyle = (status, isDarkMode) => {
   return isDarkMode ? 'bg-white/10 text-slate-300' : 'bg-slate-100 text-slate-600';
 };
 
+// Candidate's application history: Job Title, Company, Date Applied, Status.
+// onSelect(application): open the details of one application (status, interview, feedback).
 export const ApplicationsModal = ({ applications, isLoading, error, onClose, isDarkMode, onSelect }) => {
   const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500';
 
@@ -26,15 +28,15 @@ export const ApplicationsModal = ({ applications, isLoading, error, onClose, isD
         </div>
 
         <div className="overflow-auto p-6">
-          {error ? (
-            <p className="text-sm text-red-500">Unable to load your applications: {error}</p>
-          ) : isLoading ? (
-            <div className="space-y-3">
-              {[0, 1, 2].map((i) => <div key={i} className={`h-12 animate-pulse rounded-xl ${isDarkMode ? 'bg-[#121b27]' : 'bg-slate-100'}`} />)}
+          {error && <p role="alert" className="mb-3 text-sm text-red-500">Unable to refresh your applications: {error}</p>}
+          {isLoading ? (
+            <div role="status" className={`flex items-center gap-3 py-4 text-sm ${muted}`}>
+              <span aria-hidden="true" className="h-5 w-5 animate-spin rounded-full border-2 border-[#ea6036]/20 border-t-[#ea6036]" />
+              Loading your applications…
             </div>
-          ) : applications.length === 0 ? (
+          ) : applications.length === 0 ? (error ? null : (
             <p className={`py-10 text-center text-sm ${muted}`}>You haven't applied to any positions yet. Choose Apply on a job listing to get started.</p>
-          ) : (
+          )) : (
             <table className="w-full min-w-[560px] text-left">
               <thead>
                 <tr>

@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
-import { applyToJob } from '../data/services/applicationService';
+import { supabase } from '../../supabaseClient.js';
 import { calculateMatchScore } from '../data/services/matchScoring.js';
+import { validateEmail, validateLocation, validateName, validatePhone, validateWebUrl } from '../data/validation.js';
 
 export function useApplyToJob({ job, userId, onSuccess }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -14,9 +15,23 @@ export function useApplyToJob({ job, userId, onSuccess }) {
       return { success: false, error: message };
     }
 
+    const validationError = [
+      validateName(applicantDetails?.fullName),
+      validateEmail(applicantDetails?.email),
+      validatePhone(applicantDetails?.phone),
+      validateLocation(applicantDetails?.location, 'Location'),
+      validateWebUrl(applicantDetails?.profileUrl, 'Portfolio URL'),
+    ].find(Boolean);
+    if (validationError) {
+      setError(validationError);
+      return { success: false, error: validationError };
+    }
+
     setIsSubmitting(true);
     setError('');
     try {
+      // Prefer the server's per-requirement embedding score, so recruiters see the
+      // same number the candidate saw. Fall back to the local estimate if it is missing.
       let score = job.matchAnalysis?.score;
       if (!Number.isFinite(score)) {
         const fallback = calculateMatchScore({
@@ -27,7 +42,11 @@ export function useApplyToJob({ job, userId, onSuccess }) {
         score = fallback.score;
         if (import.meta.env.DEV) console.log('Applicant match score breakdown (fallback):', fallback.breakdown);
       }
-      const { data, error: applyError } = await applyToJob(job.id, score, applicantDetails);
+      const { data, error: applyError } = await supabase.rpc('apply_to_job', {
+        p_job_id: job.id,
+        p_match_score: score,
+        p_applicant_details: applicantDetails,
+      });
       if (applyError) throw applyError;
       await onSuccess?.(data);
       return { success: true, data };

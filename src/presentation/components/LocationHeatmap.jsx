@@ -41,40 +41,76 @@ function popupHtml(group) {
  * Interactive heatmap of applicant locations. `groups` come from useLocationGroups.
  * The parent can call ref.current.focus(key) to fly to a location and open it.
  */
-export const LocationHeatmap = forwardRef(function LocationHeatmap({ groups, isDarkMode, showHeat = true, showMarkers = true }, ref) {
+export const LocationHeatmap = forwardRef(function LocationHeatmap({ groups, isDarkMode, showHeat = true, showMarkers = true, onSelect }, ref) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const layersRef = useRef({ heat: null, markers: null, byKey: new Map() });
+  const boundsKeyRef = useRef('');
+  const selectedMarkerRef = useRef(null);
+  const selectedKeyRef = useRef(null);
+  const pendingMoveRef = useRef(null);
+  const pendingRedrawCleanupRef = useRef(null);
   const [ready, setReady] = useState(false);
 
   useImperativeHandle(ref, () => ({
+    clearFocus() {
+      selectedMarkerRef.current?.getElement()?.classList.remove('rm-count-selected');
+      selectedMarkerRef.current?.setZIndexOffset(0);
+      selectedMarkerRef.current = null;
+      selectedKeyRef.current = null;
+      mapRef.current?.closePopup();
+    },
     focus(key) {
       const marker = layersRef.current.byKey.get(key);
       if (!marker || !mapRef.current) return;
       const map = mapRef.current;
+      if (pendingMoveRef.current) map.off('moveend', pendingMoveRef.current);
+      pendingMoveRef.current = null;
+      pendingRedrawCleanupRef.current?.();
+      map.stop();
       map.closePopup();
-      let animationFrame = null;
-      const redrawHeat = () => {
-        if (animationFrame !== null) return;
-        animationFrame = window.requestAnimationFrame(() => {
-          animationFrame = null;
-          const heat = layersRef.current.heat;
-          if (heat?._map) heat._reset();
-        });
-      };
-      map.on('move', redrawHeat);
-      map.once('moveend', () => {
-        map.off('move', redrawHeat);
-        if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
-        marker.openPopup(); // open after the fly-to so it is not cut off
-      });
-      map.flyTo(marker.getLatLng(), Math.max(map.getZoom(), 10), { duration: 0.8 });
+      selectedMarkerRef.current?.getElement()?.classList.remove('rm-count-selected');
+      selectedMarkerRef.current?.setZIndexOffset(0);
+      selectedMarkerRef.current = marker;
+      selectedKeyRef.current = key;
+      marker.getElement()?.classList.add('rm-count-selected');
+      marker.setZIndexOffset(1000);
+      onSelect?.(key);
+      const target = marker.getLatLng();
+      const zoom = Math.max(map.getZoom(), 10);
+      if (map.getCenter().equals(target, 0.000001) && map.getZoom() === zoom) {
+        marker.openPopup();
+      } else {
+        let animationFrame = null;
+        const redrawHeat = () => {
+          if (animationFrame !== null) return;
+          animationFrame = window.requestAnimationFrame(() => {
+            animationFrame = null;
+            layersRef.current.heat?._reset?.();
+          });
+        };
+        const stopRedraw = () => {
+          map.off('move', redrawHeat);
+          if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
+          pendingRedrawCleanupRef.current = null;
+        };
+        pendingRedrawCleanupRef.current = stopRedraw;
+        map.on('move', redrawHeat);
+        const openAfterMove = () => {
+          stopRedraw();
+          pendingMoveRef.current = null;
+          if (layersRef.current.byKey.get(key) === marker) marker.openPopup();
+        };
+        pendingMoveRef.current = openAfterMove;
+        map.once('moveend', openAfterMove);
+        map.flyTo(target, zoom, { duration: 0.8 });
+      }
     },
   }));
 
   // Create the map once.
   useEffect(() => {
-    const map = L.map(containerRef.current, { center: PH_CENTER, zoom: 5, minZoom: 4, maxZoom: 16, scrollWheelZoom: false, worldCopyJump: true });
+    const map = L.map(containerRef.current, { center: PH_CENTER, zoom: 5, minZoom: 4, maxZoom: 16, scrollWheelZoom: false, worldCopyJump: true, zoomAnimation: false, markerZoomAnimation: false });
     mapRef.current = map;
     // Tiles belong to this map instance (React's dev mode mounts components twice).
     L.tileLayer(TILE_URL, { attribution: TILE_ATTRIBUTION, maxZoom: 19 }).addTo(map);
@@ -83,7 +119,26 @@ export const LocationHeatmap = forwardRef(function LocationHeatmap({ groups, isD
     map.on('mouseout', () => map.scrollWheelZoom.disable());
     let cancelled = false;
     loadHeat().then(() => { if (!cancelled) setReady(true); });
-    return () => { cancelled = true; map.remove(); mapRef.current = null; };
+    // leaflet.heat already resets on moveend; only ask for an extra reset on zoom/resize.
+    const redraw = () => layersRef.current.heat?._reset?.();
+    map.on('zoomend resize', redraw);
+    const observer = new ResizeObserver(() => {
+      map.invalidateSize({ pan: false, animate: false });
+      redraw();
+    });
+    observer.observe(containerRef.current);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      map.off('zoomend resize', redraw);
+      if (pendingMoveRef.current) map.off('moveend', pendingMoveRef.current);
+      pendingRedrawCleanupRef.current?.();
+      layersRef.current.heat?.remove();
+      layersRef.current.markers?.remove();
+      layersRef.current = { heat: null, markers: null, byKey: new Map() };
+      map.remove();
+      mapRef.current = null;
+    };
   }, []);
 
   // Heat layer + count bubbles.
@@ -91,22 +146,29 @@ export const LocationHeatmap = forwardRef(function LocationHeatmap({ groups, isD
     const map = mapRef.current;
     if (!map || !ready) return;
     const layers = layersRef.current;
+    if (pendingMoveRef.current) map.off('moveend', pendingMoveRef.current);
+    pendingMoveRef.current = null;
+    pendingRedrawCleanupRef.current?.();
     layers.heat?.remove();
     layers.markers?.remove();
+    layers.heat = null;
+    layers.markers = null;
     layers.byKey = new Map();
-    if (!groups.length) {
-      map.setView(PH_CENTER, 5);
+    const locatedGroups = groups.filter((group) => Number.isFinite(group.lat) && Number.isFinite(group.lng));
+    if (!locatedGroups.length) {
+      if (boundsKeyRef.current) map.setView(PH_CENTER, 5);
+      boundsKeyRef.current = '';
       return;
     }
-    const max = Math.max(...groups.map((group) => group.count));
+    const max = Math.max(...locatedGroups.map((group) => group.count));
     if (showHeat) {
-      layers.heat = L.heatLayer(groups.map((group) => [group.lat, group.lng, 0.35 + 0.65 * (group.count / max)]), {
+      layers.heat = L.heatLayer(locatedGroups.map((group) => [group.lat, group.lng, 0.35 + 0.65 * (group.count / max)]), {
         radius: 34, blur: 26, maxZoom: 9, minOpacity: 0.35,
         gradient: { 0.2: '#3b82f6', 0.45: '#22c55e', 0.65: '#facc15', 0.85: '#f97316', 1: '#dc2626' },
       }).addTo(map);
     }
     layers.markers = L.layerGroup();
-    for (const group of groups) {
+    for (const group of locatedGroups) {
       const size = Math.round(26 + 22 * Math.sqrt(group.count / max));
       const marker = L.marker([group.lat, group.lng], {
         icon: L.divIcon({
@@ -119,13 +181,29 @@ export const LocationHeatmap = forwardRef(function LocationHeatmap({ groups, isD
         opacity: showMarkers ? 1 : 0,
         interactive: showMarkers,
       }).bindPopup(popupHtml(group), { maxWidth: 260 });
+      marker.on('click', () => {
+        selectedMarkerRef.current?.getElement()?.classList.remove('rm-count-selected');
+        selectedMarkerRef.current?.setZIndexOffset(0);
+        selectedMarkerRef.current = marker;
+        selectedKeyRef.current = group.key;
+        marker.getElement()?.classList.add('rm-count-selected');
+        marker.setZIndexOffset(1000);
+        onSelect?.(group.key);
+      });
       layers.markers.addLayer(marker);
       layers.byKey.set(group.key, marker);
     }
     layers.markers.addTo(map);
-    const bounds = L.latLngBounds(groups.map((group) => [group.lat, group.lng]));
-    map.fitBounds(bounds.pad(0.25), { maxZoom: groups.length === 1 ? 10 : 9, animate: false });
-  }, [groups, ready, showHeat, showMarkers]);
+    selectedMarkerRef.current = layers.byKey.get(selectedKeyRef.current) || null;
+    selectedMarkerRef.current?.getElement()?.classList.add('rm-count-selected');
+    selectedMarkerRef.current?.setZIndexOffset(1000);
+    const boundsKey = locatedGroups.map((group) => `${group.key}:${group.lat},${group.lng}`).join('|');
+    if (boundsKey !== boundsKeyRef.current) {
+      boundsKeyRef.current = boundsKey;
+      const bounds = L.latLngBounds(locatedGroups.map((group) => [group.lat, group.lng]));
+      map.fitBounds(bounds.pad(0.25), { maxZoom: locatedGroups.length === 1 ? 10 : 9, animate: false });
+    }
+  }, [groups, ready, showHeat, showMarkers, onSelect]);
 
   return (
     <div className="relative">

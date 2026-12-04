@@ -1,5 +1,12 @@
+// POST /api/parse-resume: read a candidate's PDF resume with Gemini and fill in
+// their profile. When the resume can't be read, the response says why and what
+// to do next: { success: false, code, message, nextStep, retryable }.
+import { filterResumeSkills } from './src/data/skillFilters.js';
+import { validateLocation, validatePhone } from './src/data/validation.js';
+
 export const MAX_RESUME_BYTES = 10 * 1024 * 1024;
-export const RESUME_PARSE_MODEL = 'gemini-3.6-flash';
+const PARSE_MODEL = 'gemini-3.6-flash';
+const FALLBACK_PARSE_MODEL = 'gemini-3.5-flash-lite';
 const EMBEDDING_MODEL = 'gemini-embedding-2';
 
 export const RESUME_ERRORS = Object.freeze({
@@ -38,21 +45,6 @@ export const RESUME_ERRORS = Object.freeze({
     message: 'The resume reader is busy right now.',
     nextStep: 'Your file is saved. Click "Try again" in a minute.',
   },
-  READER_RATE_LIMIT: {
-    status: 429, retryable: true,
-    message: 'The resume reader has reached its Gemini API rate or quota limit.',
-    nextStep: 'Your file is saved. Wait for the limit to reset, then try again. The app owner can check usage and limits in Google AI Studio.',
-  },
-  BILLING_REQUIRED: {
-    status: 403, retryable: true,
-    message: 'The Gemini API is unavailable for this project until billing is set up.',
-    nextStep: 'Your file is saved. The app owner must enable billing in Google AI Studio or use a key from a project with API access. Then click "Try again", or fill in your details manually meanwhile.',
-  },
-  READER_ACCESS_DENIED: {
-    status: 403, retryable: true,
-    message: 'The resume reader cannot access the configured Gemini API project.',
-    nextStep: 'The app owner should check the Gemini API key and project permissions. Then click "Try again", or fill in your details manually meanwhile.',
-  },
   READER_UNREACHABLE: {
     status: 503, retryable: true,
     message: "We couldn't reach the resume reader.",
@@ -81,20 +73,18 @@ export class ResumeReadError extends Error {
 const NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED',
   'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT']);
 
+/** Map a Gemini SDK error to one of the RESUME_ERRORS codes. */
 export function classifyAiError(error) {
   if (error instanceof ResumeReadError) return error.code;
   const status = Number(error?.status);
   const text = String(error?.message || '');
-  if (status === 403) return /free tier.*not available|set up billing|billing/i.test(text)
-    ? 'BILLING_REQUIRED' : 'READER_ACCESS_DENIED';
-  if (status === 429 || /resource exhausted|quota exceeded|rate limit/i.test(text)) return 'READER_RATE_LIMIT';
-  if (status === 503 || /overloaded|temporarily unavailable|service unavailable/i.test(text)) return 'READER_BUSY';
+  if (status === 429 || status === 503 || /overloaded|resource exhausted|unavailable/i.test(text)) return 'READER_BUSY';
   if (NETWORK_CODES.has(error?.cause?.code) || text === 'fetch failed') return 'READER_UNREACHABLE';
   if (status === 400 && /pdf|document|mime|invalid argument|unable to process|no pages/i.test(text)) return 'NOT_PDF';
   return 'UNKNOWN';
 }
 
-const isTransient = (error) => ['READER_BUSY', 'READER_RATE_LIMIT', 'READER_UNREACHABLE'].includes(classifyAiError(error));
+const isTransient = (error) => ['READER_BUSY', 'READER_UNREACHABLE'].includes(classifyAiError(error));
 
 async function withRetries(task, attempts = 3) {
   let delay = 2000;
@@ -110,6 +100,18 @@ async function withRetries(task, attempts = 3) {
   }
 }
 
+/** Try another PDF-capable model when the primary model is at capacity. */
+export async function generateResumeContent(ai, contents) {
+  try {
+    return await ai.models.generateContent({ model: PARSE_MODEL, contents });
+  } catch (error) {
+    if (classifyAiError(error) !== 'READER_BUSY' && Number(error?.status) !== 404) throw error;
+    console.warn(`Resume model ${PARSE_MODEL} unavailable (${error?.status || 'unknown status'}); trying ${FALLBACK_PARSE_MODEL}.`);
+    return withRetries(() => ai.models.generateContent({ model: FALLBACK_PARSE_MODEL, contents }), 2);
+  }
+}
+
+/** Quick checks on the raw file before sending it to Gemini. */
 export function inspectPdf(buffer) {
   if (buffer.length > MAX_RESUME_BYTES) throw new ResumeReadError('TOO_LARGE');
   const head = buffer.subarray(0, 1024).toString('latin1');
@@ -117,12 +119,16 @@ export function inspectPdf(buffer) {
   return { encrypted: buffer.toString('latin1').includes('/Encrypt') };
 }
 
-export const RESUME_PARSE_PROMPT = `
+const PROMPT = `
 You are an expert HR parsing AI. Read the attached resume document and extract the data into a strict JSON object.
 Only return valid JSON, no markdown formatting or extra text.
 
 If the document is clearly not a resume or CV, return exactly {"error": "not_a_resume"}.
 If you cannot read any text in it (for example it is a blank page or an unreadable image), return exactly {"error": "unreadable"}.
+Do not include spoken languages such as English, Filipino, or Tagalog in skills.
+Extract the candidate's own phone number and current city or location if clearly present.
+Do not use an employer's contact information or a job's work arrangement as the candidate's location.
+Use an empty string for phone or location when missing or uncertain; never guess.
 
 Required JSON Structure:
 {
@@ -132,13 +138,29 @@ Required JSON Structure:
   "education": [
     { "degree": "Degree Name", "school": "School Name", "year": "YYYY-YYYY" }
   ],
-  "skills": ["Skill 1", "Skill 2"]
+  "skills": ["Skill 1", "Skill 2"],
+  "phone": "+63 917 123 4567 or empty string",
+  "location": "Candidate city or area, province or empty string"
 }
-
-List only skills explicitly stated in the resume. Do not infer a skill from a job title,
-degree, related technology, or typical duties.
 `;
 
+export function normalizeResumeContact(parsed) {
+  const phone = typeof parsed?.phone === 'string' ? parsed.phone.trim() : '';
+  const location = typeof parsed?.location === 'string' ? parsed.location.trim() : '';
+  return {
+    phone: phone && !validatePhone(phone, false) ? phone : '',
+    location: location && !validateLocation(location, 'Location', false) ? location : '',
+  };
+}
+
+export function mergeResumeContact(existing, extracted) {
+  return {
+    phone: String(existing?.phone || '').trim() || extracted.phone || '',
+    location: String(existing?.location || '').trim() || extracted.location || '',
+  };
+}
+
+/** Turn Gemini's reply into resume data, or throw a ResumeReadError. */
 export function interpretReply(text, { encrypted = false } = {}) {
   const raw = String(text || '').replace(/```(?:json)?/gi, '').trim();
   let parsed = null;
@@ -156,7 +178,8 @@ export function interpretReply(text, { encrypted = false } = {}) {
   const data = {
     experience: Array.isArray(parsed.experience) ? parsed.experience : [],
     education: Array.isArray(parsed.education) ? parsed.education : [],
-    skills: Array.isArray(parsed.skills) ? parsed.skills.filter((skill) => typeof skill === 'string' && skill.trim()) : [],
+    skills: filterResumeSkills(parsed.skills),
+    ...normalizeResumeContact(parsed),
   };
   if (!data.experience.length && !data.education.length && !data.skills.length) throw new ResumeReadError(unreadable);
   return data;
@@ -166,16 +189,17 @@ export function createParseResumeHandler({ supabase, ai }) {
   const fail = async (res, userId, code, cause) => {
     const info = RESUME_ERRORS[code] || RESUME_ERRORS.UNKNOWN;
     console.error(`Resume read failed [${code}]:`, cause?.message || cause || '');
+    // Best effort: remember why, so the profile can show it later.
     await supabase.from('candidate_profiles').update({ resume_status: `Not read: ${code}` }).eq('id', userId)
       .then(() => {}, () => {});
     return res.status(info.status).json({
       success: false, code, message: info.message, nextStep: info.nextStep, retryable: info.retryable,
-      error: info.message,
+      error: info.message, // kept for older clients
     });
   };
 
   return async function parseResumeHandler(req, res) {
-    const { userId, fileName } = req.body || {};
+    const { userId, fileName, originalFileName } = req.body || {};
     if (userId !== req.user.id || !String(fileName || '').startsWith(req.user.id)) {
       return res.status(403).json({ success: false, error: 'You can only parse your own resume.', message: 'You can only read your own resume.' });
     }
@@ -194,10 +218,8 @@ export function createParseResumeHandler({ supabase, ai }) {
     let vectorArray;
     try {
       const { encrypted } = inspectPdf(buffer);
-      const response = await withRetries(() => ai.models.generateContent({
-        model: RESUME_PARSE_MODEL,
-        contents: [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, RESUME_PARSE_PROMPT],
-      }));
+      const response = await generateResumeContent(ai,
+        [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
       structuredData = interpretReply(response?.text, { encrypted });
 
       const textToEmbed = `Skills: ${structuredData.skills.join(', ')}. Experience: ${JSON.stringify(structuredData.experience)}`;
@@ -209,21 +231,34 @@ export function createParseResumeHandler({ supabase, ai }) {
     }
 
     try {
-      const { data: existing } = await supabase.from('candidate_profiles').select('resume_data').eq('id', userId).maybeSingle();
+      // Keep the candidate's personal/social links; they don't come from the resume.
+      const { data: existing, error: existingError } = await supabase.from('candidate_profiles')
+        .select('resume_data, phone, location').eq('id', userId).maybeSingle();
+      if (existingError) throw existingError;
       const links = existing?.resume_data?.links;
-      const resumeData = links ? { ...structuredData, links } : structuredData;
+      const displayName = (typeof originalFileName === 'string' ? originalFileName : existing?.resume_data?.originalFileName || '')
+        .split(/[\\/]/).pop().trim().slice(0, 255);
+      const { phone: extractedPhone, location: extractedLocation, ...resumeFields } = structuredData;
+      const contact = mergeResumeContact(existing, { phone: extractedPhone, location: extractedLocation });
+      const resumeData = {
+        ...resumeFields,
+        ...(links && { links }),
+        ...(displayName && { originalFileName: displayName }),
+      };
 
       const { error: updateError } = await supabase.from('candidate_profiles').update({
         resume_data: resumeData,
         skills: structuredData.skills,
         experience: structuredData.experience,
+        ...(extractedPhone && !String(existing?.phone || '').trim() ? { phone: extractedPhone } : {}),
+        ...(extractedLocation && !String(existing?.location || '').trim() ? { location: extractedLocation } : {}),
         resume_embedding: vectorArray,
         resume_status: 'Parsed successfully',
         last_synced: new Date().toISOString(),
       }).eq('id', userId);
       if (updateError) throw updateError;
       console.log('Resume parsed and vectorized.');
-      return res.json({ success: true, data: resumeData, message: 'Resume parsed and vectorized successfully.' });
+      return res.json({ success: true, data: { ...resumeData, ...contact }, message: 'Resume parsed and vectorized successfully.' });
     } catch (error) {
       return fail(res, userId, 'SAVE_FAILED', error);
     }

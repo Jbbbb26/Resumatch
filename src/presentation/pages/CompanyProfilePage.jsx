@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { supabase } from '../../../supabaseClient.js';
 import { jobTextOnly } from '../../data/services/jobText';
 import { TopHeader } from '../components/TopHeader';
 import { ProfileModal } from '../components/ProfileModal';
 import { ApplicationsModal } from '../components/ApplicationsModal';
-import { useAuth } from '../../hooks/useAuth';
-import { useApplications } from '../../hooks/useApplications';
-import { useCompanyData } from '../../hooks/useCompanyData';
-import { useJobData } from '../../hooks/useJobData';
+import { getCurrentUser, logoutUser } from '../../data/services/authService';
 import { ShareButton, companyShareUrl } from '../components/ShareButton';
 import { GuestHeader } from '../components/GuestHeader';
-import { galleryFrom, MAX_GALLERY_PHOTOS } from '../../data/companyMediaRules';
+import { fetchPublicCompany } from '../../data/services/publicData';
+import { galleryFrom, MAX_GALLERY_PHOTOS } from '../../data/services/companyMedia';
+import { useTheme } from '../../hooks/useTheme';
 
 const formatDate = (value) => value
   ? new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
@@ -46,15 +46,11 @@ function Section({ id, title, children, isDarkMode }) {
 }
 
 export default function CompanyProfilePage() {
-  const { getCurrentUser, logoutUser } = useAuth();
-  const { countCandidateApplications, listCandidateApplications } = useApplications();
-  const { fetchPublicCompany } = useCompanyData();
-  const { listCompanyNames } = useJobData();
   const { companyId } = useParams();
   const navigate = useNavigate();
-  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [isDarkMode, setIsDarkMode] = useTheme();
   const [headerUser, setHeaderUser] = useState(null);
-  const [headerChecked, setHeaderChecked] = useState(false);
+  const [headerChecked, setHeaderChecked] = useState(false); // avoid flashing the guest header
   const [isProfileOpen, setProfileOpen] = useState(false);
   const [isApplicationsOpen, setApplicationsOpen] = useState(false);
   const [applicationCount, setApplicationCount] = useState(0);
@@ -62,6 +58,7 @@ export default function CompanyProfilePage() {
   const [applicationsLoading, setApplicationsLoading] = useState(false);
   const [applicationsError, setApplicationsError] = useState('');
 
+  // The company page opens in a new tab, so fetch the session for TopHeader.
   useEffect(() => {
     let mounted = true;
     const loadHeaderUser = async () => {
@@ -83,18 +80,16 @@ export default function CompanyProfilePage() {
         role: metadata.role,
       });
       if (metadata.role === 'job_seeker') {
-        const { count } = await countCandidateApplications(authUser.id);
+        const { count } = await supabase
+          .from('applications')
+          .select('id', { head: true, count: 'exact' })
+          .eq('candidate_id', authUser.id);
         if (mounted && count !== null) setApplicationCount(count);
       }
     };
     loadHeaderUser();
     return () => { mounted = false; };
   }, []);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('light-mode', !isDarkMode);
-    return () => document.documentElement.classList.remove('light-mode');
-  }, [isDarkMode]);
 
   const handleLogout = async () => {
     if (!headerUser) return navigate('/login');
@@ -107,12 +102,17 @@ export default function CompanyProfilePage() {
     setApplicationsLoading(true);
     setApplicationsError('');
     try {
-      const { data, error: applicationError } = await listCandidateApplications(headerUser.id);
+      const { data, error: applicationError } = await supabase
+        .from('applications')
+        .select('*, job_postings(id, title, recruiter_id)')
+        .eq('candidate_id', headerUser.id)
+        .order('applied_at', { ascending: false });
       if (applicationError) throw applicationError;
       const recruiterIds = [...new Set((data || []).map((app) => app.job_postings?.recruiter_id).filter(Boolean))];
       const companyNames = {};
       if (recruiterIds.length) {
-        const { data: employers, error: employerError } = await listCompanyNames(recruiterIds);
+        const { data: employers, error: employerError } = await supabase
+          .from('employers').select('id, companyName').in('id', recruiterIds);
         if (employerError) throw employerError;
         (employers || []).forEach((employer) => { companyNames[employer.id] = employer.companyName; });
       }
@@ -139,7 +139,8 @@ export default function CompanyProfilePage() {
   const [error, setError] = useState('');
   const [showFullAbout, setShowFullAbout] = useState(false);
   const [jobSearch, setJobSearch] = useState('');
-  const [viewerIndex, setViewerIndex] = useState(null);
+  const [viewerIndex, setViewerIndex] = useState(null); // open photo in the gallery viewer
+
 
   useEffect(() => {
     let active = true;
@@ -147,6 +148,8 @@ export default function CompanyProfilePage() {
       setIsLoading(true);
       setError('');
       try {
+        // The company route uses the same recruiter ID as the job's recruiter_id.
+        // Public fields only, so signed-out visitors from a shared link can see it too.
         const result = await fetchPublicCompany(companyId);
         if (!result) throw new Error('This company profile could not be found.');
         if (active) {
@@ -173,6 +176,7 @@ export default function CompanyProfilePage() {
   const location = asText(company?.location);
   const website = safeWebsite(company?.website);
   const benefits = asItems(company?.benefits);
+  // Up to 5 photos uploaded by the recruiter (shown under "At a glance").
   const gallery = galleryFrom(company?.gallery_photos || company?.photos).map((photo) => photo.url);
   const isOwner = Boolean(headerUser?.id && headerUser.id === companyId);
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { DATE_POSTED_OPTIONS, EMPLOYMENT_TYPES, EXPERIENCE_LEVELS, JOB_CATEGORIES, WORK_TYPES } from '../../data/jobOptions';
+import { validateSalary } from '../../data/validation';
 
 export const DEFAULT_JOB_FILTERS = Object.freeze({
   workTypes: [],
@@ -13,6 +14,7 @@ export const DEFAULT_JOB_FILTERS = Object.freeze({
   hideUnmetRequirements: false,
 });
 
+/** Number of filters that differ from the defaults (for the badge on the filter button). */
 export function countActiveFilters(filters) {
   return [
     filters.workTypes.length > 0,
@@ -28,18 +30,20 @@ export function countActiveFilters(filters) {
 
 const toNumber = (value) => (value === '' || value === null || value === undefined ? null : Number(String(value).replace(/[,\s₱]/g, '')));
 
+/** Apply the filters to one job (the job objects come from useJobs). */
 export function jobMatchesFilters(job, filters) {
   if (filters.workTypes.length && !filters.workTypes.includes(job.work_type)) return false;
   if (filters.employmentTypes.length && !filters.employmentTypes.includes(job.employment_type)) return false;
   if (filters.experienceLevel && job.experience_level !== filters.experienceLevel) return false;
   if (filters.category && job.job_category !== filters.category) return false;
 
+  // Salary: keep jobs whose posted range overlaps the requested range.
   const wantMin = toNumber(filters.salaryMin);
   const wantMax = toNumber(filters.salaryMax);
   if (wantMin !== null || wantMax !== null) {
     const jobMin = toNumber(job.salary_min);
     const jobMax = toNumber(job.salary_max);
-    if (jobMin === null && jobMax === null) return false;
+    if (jobMin === null && jobMax === null) return false; // no salary posted
     const low = jobMin ?? jobMax;
     const high = jobMax ?? jobMin;
     if (wantMin !== null && high < wantMin) return false;
@@ -68,6 +72,7 @@ const Chevron = () => (
 );
 
 export const FilterModal = ({ onClose, isDarkMode = true, value = DEFAULT_JOB_FILTERS, onApply }) => {
+  // Edit a draft; the job list only changes when "Apply filters" is pressed.
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState('');
   const set = (key, next) => setDraft((current) => ({ ...current, [key]: next }));
@@ -83,6 +88,8 @@ export const FilterModal = ({ onClose, isDarkMode = true, value = DEFAULT_JOB_FI
   }, [onClose]);
 
   const apply = () => {
+    const salaryError = validateSalary(draft.salaryMin, 'Minimum salary') || validateSalary(draft.salaryMax, 'Maximum salary');
+    if (salaryError) { setError(salaryError); return; }
     const min = toNumber(draft.salaryMin);
     const max = toNumber(draft.salaryMax);
     if ((min !== null && (!Number.isFinite(min) || min < 0)) || (max !== null && (!Number.isFinite(max) || max < 0))) {

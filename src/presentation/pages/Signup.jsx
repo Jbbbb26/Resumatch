@@ -1,22 +1,24 @@
 import { useState , useEffect} from 'react';
-import { Link, useNavigate , useLocation} from 'react-router-dom';
-import { useAuth } from '../../hooks/useAuth';
+import { Link, useNavigate , useLocation} from 'react-router-dom'; 
+import { registerUser, loginWithGoogle } from '../../data/services/authService';
 import AppIcon from '../../../assets/Icon.png';
+import { validateEmail, validateName, validatePassword, validateRequiredText } from '../../data/validation';
 
 export default function Signup() {
-  const { loginWithGoogle, registerUser, takeReturnPath } = useAuth();
-  const navigate = useNavigate();
-const location = useLocation();
+  const navigate = useNavigate(); 
+const location = useLocation(); 
   const [activeRole, setActiveRole] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [fullName, setFullName] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
 
-  const isPasswordValid = password.length >= 8 && /[\d!@#$%^&*(),.?":{}|<>]/.test(password);
+  const isPasswordValid = !validatePassword(password);
 
 useEffect(() => {
     if (location.state?.error) {
@@ -27,12 +29,12 @@ useEffect(() => {
 
   const handleGoogleAuth = async () => {
     setMessage('');
-
+    
     sessionStorage.setItem('authIntent', 'signup');
     sessionStorage.setItem('intendedRole', activeRole);
-
+    
     const response = await loginWithGoogle('/login');
-
+    
     if (!response.success) {
       setMessage(`Google Auth Error: ${response.message}`);
     }
@@ -40,27 +42,25 @@ useEffect(() => {
 
   const handleSignup = async (e) => {
     e.preventDefault();
-    setLoading(true);
     setMessage('');
-
-    const invalidCharRegex = /[<>]/;
-    if (invalidCharRegex.test(fullName)) {
-      setMessage('Error: Full Name contains invalid characters (e.g., < or >).');
-      setLoading(false);
-      return;
-    }
-
-    if (activeRole === 'recruiter' && invalidCharRegex.test(companyName)) {
-      setMessage('Error: Company Name contains invalid characters.');
-      setLoading(false);
-      return;
-    }
+    const errors = {
+      fullName: validateName(fullName),
+      email: validateEmail(email),
+      companyName: activeRole === 'recruiter' ? validateRequiredText(companyName, 'Company name', 120) : '',
+      password: validatePassword(password),
+      confirmPassword: password === confirmPassword ? '' : 'Passwords do not match.',
+    };
+    setFieldErrors(errors);
+    if (Object.values(errors).some(Boolean)) return;
+    setLoading(true);
 
     const response = await registerUser(email, password, activeRole, fullName, companyName);
-
+          
     if (!response.success) {
+      // Safely fallback to an empty string if message is undefined
       const errorMsg = response.message || "";
-
+      
+      // Check both your backend's exact wording and the default phrasing
       if (errorMsg.toLowerCase().includes('already registered') || errorMsg.toLowerCase().includes('already exists')) {
         setMessage('This email is already registered. Please sign in instead.');
       } else {
@@ -68,13 +68,14 @@ useEffect(() => {
       }
       setLoading(false);
     } else {
-      navigate(takeReturnPath(activeRole));
+      sessionStorage.setItem('pendingSignupEmail', email.trim());
+      navigate('/confirm-email', { state: { email: email.trim() } });
     }
   };
-
+  
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F9FA] font-sans">
-
+      
       <header className="flex items-center justify-between px-8 py-4 bg-white border-b border-slate-100">
         <div className="flex items-center gap-2">
           <img src={AppIcon} alt="ResuMatch Logo" className="w-10 h-10 object-cover rounded" />
@@ -89,21 +90,21 @@ useEffect(() => {
 
       <main className="flex-grow flex items-center justify-center p-6">
         <div className="bg-white max-w-md w-full rounded-2xl shadow-sm border border-slate-200 p-8 space-y-8">
-
+          
           <div className="space-y-1">
             <h1 className="text-2xl font-bold font-serif text-slate-900">
               {activeRole ? 'Create your account' : 'How will you use ResuMatch?'}
             </h1>
             <p className="text-sm text-slate-500">
-              {activeRole
-                ? 'Get started with your deterministic ResuMatch workspace.'
+              {activeRole 
+                ? 'Get started with your deterministic ResuMatch workspace.' 
                 : 'Select your primary goal to customize your onboarding experience.'}
             </p>
           </div>
 
           {!activeRole ? (
             <div className="space-y-4">
-              <button
+              <button 
                 onClick={() => setActiveRole('job_seeker')}
                 className="w-full flex items-center gap-4 p-4 border border-slate-200 rounded-xl hover:border-indigo-600 hover:bg-indigo-50 transition-all text-left"
               >
@@ -116,7 +117,7 @@ useEffect(() => {
                 </div>
               </button>
 
-              <button
+              <button 
                 onClick={() => setActiveRole('recruiter')}
                 className="w-full flex items-center gap-4 p-4 border border-slate-200 rounded-xl hover:border-indigo-600 hover:bg-indigo-50 transition-all text-left"
               >
@@ -130,9 +131,10 @@ useEffect(() => {
               </button>
             </div>
           ) : (
+            /* STEP 2: The Form */
             <div className="animate-in fade-in slide-in-from-bottom-2 duration-300">
-
-              <button
+              
+              <button 
                 onClick={() => setActiveRole(null)}
                 className="flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-indigo-600 mb-6 transition-colors"
               >
@@ -144,7 +146,7 @@ useEffect(() => {
                 <img src="https://www.svgrepo.com/show/475656/google-color.svg" alt="Google" className="w-5 h-5" />
                 Continue with Google
               </button>
-
+              
               <div className="relative flex items-center py-4">
                 <div className="flex-grow border-t border-slate-200"></div>
                 <span className="flex-shrink-0 px-4 text-xs font-semibold text-slate-400 tracking-wider uppercase">or sign up with email</span>
@@ -152,66 +154,74 @@ useEffect(() => {
               </div>
               {message && (
                 <div className="mb-4 bg-red-50 text-red-600 p-3 rounded-lg text-sm border border-red-100">
-                  {message.toLowerCase().includes("already registered")
-                    ? "This email is already registered. Please sign in instead."
+                  {message.toLowerCase().includes("already registered") 
+                    ? "This email is already registered. Please sign in instead." 
                     : message}
                 </div>
               )}
-          <form onSubmit={handleSignup} className="space-y-5">
+          <form onSubmit={handleSignup} noValidate className="space-y-5">
             <div className="space-y-1.5">
               <label className="text-sm font-semibold text-slate-800">Full Name</label>
-              <input
-                type="text"
+              <input 
+                type="text" 
                 placeholder="e.g. Alex Morgan"
                 value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
+                onChange={(e) => { setFullName(e.target.value); setFieldErrors((current) => ({ ...current, fullName: '' })); }}
+                maxLength={100}
                 required
                 className="w-full border border-slate-200 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400"
               />
+              {fieldErrors.fullName && <p role="alert" className="text-xs text-red-600">{fieldErrors.fullName}</p>}
             </div>
 
             <div className="space-y-1.5">
               <label className="text-sm font-semibold text-slate-800">
                 {activeRole === 'recruiter' ? 'Work Email Address' : 'Email address'}
               </label>
-              <input
-                type="email"
+              <input 
+                type="email" 
                 placeholder="name@example.com"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => { setEmail(e.target.value); setFieldErrors((current) => ({ ...current, email: '' })); }}
+                maxLength={254}
                 required
                 className="w-full border border-slate-200 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400"
               />
+              {fieldErrors.email && <p role="alert" className="text-xs text-red-600">{fieldErrors.email}</p>}
             </div>
 
             {activeRole === 'recruiter' && (
               <div className="space-y-1.5">
                 <label className="text-sm font-semibold text-slate-800">Company Name</label>
-                <input
-                  type="text"
+                <input 
+                  type="text" 
                   placeholder="e.g. Graham Bars Corp."
                   value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
+                  onChange={(e) => { setCompanyName(e.target.value); setFieldErrors((current) => ({ ...current, companyName: '' })); }}
+                  maxLength={120}
                   required
                   className="w-full border border-slate-200 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400"
                 />
+                {fieldErrors.companyName && <p role="alert" className="text-xs text-red-600">{fieldErrors.companyName}</p>}
               </div>
             )}
 
             <div className="space-y-2">
               <label className="text-sm font-semibold text-slate-800">Password</label>
               <div className="relative">
-                <input
-                  type={showPassword ? "text" : "password"}
+                <input 
+                  type={showPassword ? "text" : "password"} 
                   placeholder="Create a password (min. 8 characters)"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => { setPassword(e.target.value); setFieldErrors((current) => ({ ...current, password: '', confirmPassword: '' })); }}
+                  minLength={8}
+                  maxLength={72}
                   required
                   className="w-full border border-slate-200 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400 pr-10"
                 />
 
-                <button
-                  type="button"
+                <button 
+                  type="button" 
                   onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors"
                 >
@@ -222,15 +232,24 @@ useEffect(() => {
                   )}
                 </button>
               </div>
-
+              {fieldErrors.password && <p role="alert" className="text-xs text-red-600">{fieldErrors.password}</p>}
+              
               <div className={`flex items-center gap-1.5 text-xs font-medium transition-colors ${isPasswordValid ? 'text-emerald-600' : 'text-slate-400'}`}>
                 {isPasswordValid ? (
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" /></svg>
                 ) : (
                   <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" strokeWidth="2.5" /></svg>
                 )}
-                At least 8 characters with a number or symbol
+                At least 8 characters with uppercase, lowercase, and a number
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-sm font-semibold text-slate-800" htmlFor="signup-confirm-password">Confirm password</label>
+              <input id="signup-confirm-password" type={showPassword ? 'text' : 'password'} value={confirmPassword}
+                onChange={(event) => { setConfirmPassword(event.target.value); setFieldErrors((current) => ({ ...current, confirmPassword: '' })); }} required autoComplete="new-password"
+                className="w-full rounded-lg border border-slate-200 px-4 py-3 text-sm focus:border-indigo-500 focus:outline-none" />
+              {fieldErrors.confirmPassword && <p role="alert" className="text-xs text-red-600">{fieldErrors.confirmPassword}</p>}
             </div>
 
             <div className="flex items-start gap-3 pt-2">
@@ -240,12 +259,12 @@ useEffect(() => {
               </p>
             </div>
 
-            <button
-              type="submit"
-              disabled={loading || (password.length > 0 && !isPasswordValid)}
+            <button 
+              type="submit" 
+              disabled={loading}
                             className="w-full bg-[#4F46E5] hover:bg-indigo-700 disabled:bg-indigo-400 text-white rounded-lg py-3.5 text-sm font-semibold transition-colors shadow-sm mt-4 flex items-center justify-center gap-2"
             >
-              {loading ? 'Creating account...' : 'Create account'}
+              {loading ? 'Creating account...' : 'Create account'} 
               {!loading && <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M14 5l7 7m0 0l-7 7m7-7H3" /></svg>}
             </button>
           </form>

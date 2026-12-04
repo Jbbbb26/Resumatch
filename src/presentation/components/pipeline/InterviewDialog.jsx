@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { validateAddress, validatePhone, validateWebUrl } from '../../../data/validation';
 
 export const INTERVIEW_MODES = ['In person', 'Video call', 'Phone call'];
 
+// <input type="datetime-local"> works in the viewer's local time.
 const toLocalInput = (iso) => {
   if (!iso) return '';
   const date = new Date(iso);
@@ -9,6 +11,10 @@ const toLocalInput = (iso) => {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
 
+/**
+ * Schedule (or edit) an interview. The candidate sees these details when they
+ * open the notification, in their own time zone.
+ */
 export function InterviewDialog({ candidateName, initial = {}, isDarkMode, isEdit = false, onConfirm, onCancel }) {
   const [when, setWhen] = useState(toLocalInput(initial.interview_at));
   const [mode, setMode] = useState(initial.interview_mode || 'Video call');
@@ -30,6 +36,11 @@ export function InterviewDialog({ candidateName, initial = {}, isDarkMode, isEdi
     if (!when) { setError('Choose the interview date and time.'); return; }
     const date = new Date(when);
     if (Number.isNaN(date.getTime())) { setError('Enter a valid date and time.'); return; }
+    if (date.getTime() <= Date.now()) { setError('Choose a future interview date and time.'); return; }
+    const locationError = mode === 'Video call' ? validateWebUrl(location, 'Meeting link', true)
+      : mode === 'In person' ? validateAddress(location, 'Interview address')
+        : validatePhone(location, false);
+    if (locationError) { setError(locationError); return; }
     setIsSaving(true);
     setError('');
     const ok = await onConfirm({
@@ -44,7 +55,7 @@ export function InterviewDialog({ candidateName, initial = {}, isDarkMode, isEdi
 
   const field = `w-full rounded-xl border px-3 py-2 text-sm outline-none focus:border-[#ea6036] focus-visible:ring-2 focus-visible:ring-[#ea6036]/30 ${isDarkMode ? 'border-white/10 bg-[#0a121c] text-white' : 'border-slate-300 bg-white text-slate-900'}`;
   const label = `mb-1.5 block text-xs font-bold uppercase tracking-wider ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`;
-  const locationLabel = mode === 'Video call' ? 'Meeting link' : mode === 'Phone call' ? 'Phone number we will call / instructions' : 'Address';
+  const locationLabel = mode === 'Video call' ? 'Meeting link *' : mode === 'Phone call' ? 'Phone number to call (optional)' : 'Address *';
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" role="presentation">
@@ -65,7 +76,7 @@ export function InterviewDialog({ candidateName, initial = {}, isDarkMode, isEdi
             </select>
           </label>
           <label className="block">
-            <span className={label}>{locationLabel} (optional)</span>
+            <span className={label}>{locationLabel}</span>
             <input value={location} onChange={(e) => setLocation(e.target.value)} maxLength={300} className={field}
               placeholder={mode === 'Video call' ? 'https://meet.google.com/…' : mode === 'Phone call' ? 'We will call your number on file' : 'Building, street, city'} />
           </label>

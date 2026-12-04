@@ -64,14 +64,19 @@ Deno.serve(async (req) => {
 
     let application = null;
     let companyName = "";
+    let jobTitle = "";
     if (notification.application_id) {
       const { data } = await supabase
         .from("applications")
-        .select("status, interview_at, interview_mode, interview_location, interview_notes, candidate_feedback, job_postings(recruiter_id)")
+        .select("candidate_id, status, interview_at, interview_mode, interview_location, interview_notes, candidate_feedback, job_postings(title,recruiter_id)")
         .eq("id", notification.application_id)
         .maybeSingle();
       application = data;
+      if (CANDIDATE_EMAIL_TYPES.includes(notification.type) && (!data || data.candidate_id !== notification.user_id)) {
+        return json({ skipped: "notification is not for this applicant" });
+      }
       const recruiterId = (data as any)?.job_postings?.recruiter_id;
+      jobTitle = (data as any)?.job_postings?.title ?? "";
       if (recruiterId) {
         const { data: employer } = await supabase.from("employers").select("companyName").eq("id", recruiterId).maybeSingle();
         companyName = employer?.companyName ?? "";
@@ -79,7 +84,7 @@ Deno.serve(async (req) => {
     }
 
     const content = buildNotificationEmail({
-      notification, application, companyName, recipientName,
+      notification, application, companyName, jobTitle, recipientName,
       appUrl: env("APP_URL"), timeZone: env("EMAIL_TIMEZONE") || "Asia/Manila",
     });
 

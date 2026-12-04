@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
+import { terminalMessageStatus } from '../data/pipelineStages.js';
 
 // Fired after messages are read or sent so badges and lists refresh everywhere.
 export const MESSAGES_CHANGED_EVENT = 'resumatch:messages-changed';
@@ -57,14 +58,13 @@ export function useConversations(userId) {
     refresh();
     const channel = supabase
       .channel(channelName(`conversations-${userId}`))
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, refresh)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `recipient_id=eq.${userId}` }, refresh)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'applications' }, refresh)
       .subscribe();
     window.addEventListener(MESSAGES_CHANGED_EVENT, refresh);
-    window.addEventListener('focus', refresh);
     return () => {
       supabase.removeChannel(channel);
       window.removeEventListener(MESSAGES_CHANGED_EVENT, refresh);
-      window.removeEventListener('focus', refresh);
     };
   }, [refresh, userId]);
 
@@ -79,11 +79,12 @@ export async function fetchConversation(applicationId) {
 }
 
 /** Messages in one conversation, live, with send and auto mark-as-read. */
-export function useThread(applicationId, userId) {
+export function useThread(applicationId, userId, initialStatus) {
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [applicationStatus, setApplicationStatus] = useState(initialStatus || '');
   const activeId = useRef(applicationId);
 
   const markRead = useCallback(async () => {
@@ -96,22 +97,40 @@ export function useThread(applicationId, userId) {
     activeId.current = applicationId;
     setMessages([]);
     setError('');
+    setApplicationStatus(initialStatus || '');
     if (!applicationId || !userId) { setIsLoading(false); return undefined; }
     setIsLoading(true);
     let cancelled = false;
 
+    const refreshStatus = async () => {
+      const { data, error: statusError } = await supabase.from('applications')
+        .select('status, stage').eq('id', applicationId).maybeSingle();
+      if (cancelled) return;
+      if (statusError) setError(statusError.message);
+      else if (data) setApplicationStatus(data);
+    };
+    refreshStatus();
+    const refreshReceipts = async () => {
+      if (document.hidden) return;
+      const { data } = await supabase.from('messages').select('id, read_at')
+        .eq('application_id', applicationId).eq('sender_id', userId).not('read_at', 'is', null);
+      if (cancelled || !data?.length) return;
+      const byId = new Map(data.map((item) => [item.id, item.read_at]));
+      setMessages((current) => current.map((item) => byId.has(item.id) && item.read_at !== byId.get(item.id)
+        ? { ...item, read_at: byId.get(item.id) } : item));
+    };
+    const receiptTimer = setInterval(refreshReceipts, 30000);
+    window.addEventListener('focus', refreshReceipts);
+
     supabase.from('messages')
       .select('id, application_id, sender_id, recipient_id, body, created_at, read_at')
       .eq('application_id', applicationId)
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: true })
       .limit(500)
       .then(({ data, error: loadError }) => {
         if (cancelled) return;
         if (loadError) setError(loadError.message);
-        else setMessages((current) => {
-          const byId = new Map([...(data || []).reverse(), ...current].map((item) => [item.id, item]));
-          return [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-        });
+        else setMessages(data || []);
         setIsLoading(false);
         markRead();
       });
@@ -123,16 +142,35 @@ export function useThread(applicationId, userId) {
         setMessages((current) => (current.some((item) => item.id === payload.new.id) ? current : [...current, payload.new]));
         if (payload.new.recipient_id === userId) markRead();
       })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `application_id=eq.${applicationId}` }, (payload) => {
+        if (activeId.current !== applicationId) return;
+        setMessages((current) => current.map((item) => item.id === payload.new.id ? { ...item, ...payload.new } : item));
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'applications', filter: `id=eq.${applicationId}` }, refreshStatus)
       .subscribe();
 
-    return () => { cancelled = true; supabase.removeChannel(channel); };
-  }, [applicationId, userId, markRead]);
+    return () => {
+      cancelled = true;
+      clearInterval(receiptTimer);
+      window.removeEventListener('focus', refreshReceipts);
+      supabase.removeChannel(channel);
+    };
+  }, [applicationId, userId, markRead, initialStatus]);
 
   const send = useCallback(async (text) => {
     const body = String(text || '').trim();
     if (!body || !applicationId) return false;
     if (body.length > MAX_MESSAGE_LENGTH) { setError(`Messages can be up to ${MAX_MESSAGE_LENGTH} characters.`); return false; }
     setIsSending(true);
+    const { data: application, error: statusError } = await supabase.from('applications')
+      .select('status, stage').eq('id', applicationId).maybeSingle();
+    if (statusError || !application) { setError('Could not verify the application status. Try again.'); setIsSending(false); return false; }
+    setApplicationStatus(application);
+    if (terminalMessageStatus(application)) {
+      setError(`Messaging is read-only because this application is ${terminalMessageStatus(application)}.`);
+      setIsSending(false);
+      return false;
+    }
     setError('');
     const { data, error: sendError } = await supabase.from('messages')
       .insert({ application_id: applicationId, sender_id: userId, recipient_id: userId, body }) // recipient is set by the database
@@ -145,5 +183,6 @@ export function useThread(applicationId, userId) {
     return true;
   }, [applicationId, userId]);
 
-  return { messages, isLoading, error, isSending, send };
+  return { messages, isLoading, error, isSending, send, applicationStatus,
+    readOnlyStatus: terminalMessageStatus(typeof applicationStatus === 'string' ? { status: applicationStatus } : applicationStatus) };
 }

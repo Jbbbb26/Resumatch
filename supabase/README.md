@@ -1,7 +1,7 @@
 # ResuMatch – Supabase setup
 
 Everything the app needs in Supabase, in the order to set it up.
-Project ref: `nfxfmnojongilmfbtmnl`
+Project ref used by the current app: `szrjvrfdjadaltxoqsiq`
 
 ## 1. Database migrations (SQL Editor → New query → paste → Run)
 
@@ -23,25 +23,48 @@ Run each file in `supabase/migrations/` once, **in this order**. All of them are
 | 12 | `20261025e_withdraw_application.sql` | Candidates can withdraw applications |
 | 13 | `20261025f_company_logo_and_gallery.sql` | Company logo and 5-photo gallery (`company-media` bucket) |
 | 14 | `20261025g_login_attempt_limits.sql` | Sign-in attempt limits and cooldowns |
-| 15 | `20261110_application_messages.sql` | Recruiter ↔ applicant messages |
+| 15 | `20261025h_messaging.sql` | Recruiter ↔ applicant messages |
 | 16 | `20261025i_public_job_and_company.sql` | Public job and company pages for shared links (signed-out visitors) |
+| 17 | `20261203_pipeline_and_messaging_guards.sql` | Forward-only pipeline moves and read-only messaging for terminal applications |
+| 18 | `20261203_notification_email_webhook.sql` | Deliver candidate status and interview notifications to the EmailJS Edge Function |
 
 The `get_recommended_jobs` function and the base tables (`job_postings`, `candidate_profiles`,
 `employers`, `applications`) were created in the dashboard before these files existed.
+
+For hosted projects, also set the Supabase Auth password policy to a minimum of 8 characters
+with uppercase, lowercase, and numeric characters. `supabase/config.toml` sets that policy
+for local Supabase only. Migration 17 must be applied to the hosted database before the
+pipeline and messaging rules are enforced for direct Supabase writes.
 
 ## 2. Edge Functions
 
 Deploy from the project folder (PowerShell: use `npx.cmd` if `npx` is blocked):
 
 ```
-npx supabase functions deploy send-emailjs-otp --project-ref nfxfmnojongilmfbtmnl --no-verify-jwt
-npx supabase functions deploy send-notification-email --project-ref nfxfmnojongilmfbtmnl --no-verify-jwt
+npx supabase functions deploy confirm-email --project-ref szrjvrfdjadaltxoqsiq --no-verify-jwt
+npx supabase functions deploy send-notification-email --project-ref szrjvrfdjadaltxoqsiq --no-verify-jwt
 ```
 
 | Function | Triggered by | Purpose |
 |----------|--------------|---------|
-| `send-emailjs-otp` | Authentication → Hooks → **Send Email** hook (HTTPS) | Sign-up and password-reset codes |
-| `send-notification-email` | Integrations → **Database Webhooks**: `notifications`, Insert, header `x-webhook-secret` | Emails for status changes and interview updates |
+| `confirm-email` | Authentication → Hooks → **Send Email** hook (HTTPS) | Six-digit sign-up confirmation and password-reset codes |
+| `send-notification-email` | Migration 18: `notifications` insert trigger with Vault secret | Emails for status changes and interview updates |
+
+Set **Authentication → Sign In / Providers → Email → Confirm Email** on in the hosted
+project, set OTP length to **6** and expiry to **3600 seconds**, then point its single
+**Send Email** HTTP hook to `confirm-email`. The older `send-emailjs-otp` function name
+remains as a compatibility entry point while switching the hook. The hook handles
+both sign-up and password recovery; Supabase Auth generates, expires, and verifies
+the codes. A signup gets no session until its code is verified.
+
+For pipeline emails, store the Edge Function URL under `notification_email_url`
+and a long random webhook secret under `notification_webhook_secret` in Supabase
+Vault. Set that same secret as the `NOTIFICATION_WEBHOOK_SECRET` Edge Function
+secret. Then apply migration 18. It dispatches `status_changed` and
+`interview_updated` notifications to `send-notification-email`; the function
+emails the application candidate with the new status and application link.
+Do not also create a Dashboard webhook for those same notifications, or each
+change will send two emails.
 
 ## 3. Edge Function secrets (Edge Functions → Secrets, or `supabase secrets set`)
 
@@ -58,13 +81,13 @@ npx supabase functions deploy send-notification-email --project-ref nfxfmnojongi
 
 EmailJS: **Account → Security → Allow EmailJS API for non-browser applications** must be on,
 and each template's **To Email** must be exactly `{{to_email}}`.
+The message copy and required EmailJS template fields are in
+[`email-templates/README.md`](email-templates/README.md).
 
 ## 4. Server environment (`.env` locally, Railway → Variables in production)
 
-Required: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, at least one
-of `GEMINI_API_KEY` or `RESUMATCH_1` through `RESUMATCH_5`, `SUPABASE_ANON_KEY`,
-and `CORS_ORIGINS` in production. Set Gemini keys in Railway Variables for the API;
-do not prefix these secret keys with `VITE_`.
+See `.env.example`. Required: `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GEMINI_API_KEY`,
+`SUPABASE_ANON_KEY`, and `CORS_ORIGINS` in production.
 
 ## 5. Free-plan reminders
 

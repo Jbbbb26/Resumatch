@@ -220,6 +220,7 @@ function hasResumeEvidence(skills, education, experience, summary) {
     Boolean(String(summary ?? '').trim());
 }
 
+
 export function calculateMatchScore({ applicant = {}, job = {}, semanticSimilarity = null } = {}) {
   const resumeSkills = [...new Set(valuesFrom(applicant.skills).map(canonicalSkill).filter(Boolean))];
   const education = Array.isArray(applicant.education) ? applicant.education : [];
@@ -268,6 +269,7 @@ export function calculateMatchScore({ applicant = {}, job = {}, semanticSimilari
     capsApplied,
     matchedSkills: matchedSkills.length,
     requiredSkills: requiredSkills.size,
+    // Names are included so the UI can explain the score to the candidate.
     matchedSkillNames: matchedSkills,
     missingSkillNames: [...requiredSkills].filter((skill) => !matchedSkills.includes(skill)),
   };

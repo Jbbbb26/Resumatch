@@ -3,19 +3,27 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
-import { configuredGeminiKeys, createGeminiFailover } from './geminiFailover.js';
-import { analyzeJobsForCandidate } from './src/data/services/matchAnalysis.js';
+import { analyzeJobsForCandidate } from './matchAnalysis.js';
 import { EXPERIENCE_LEVELS, JOB_CATEGORIES, SALARY_MAX_ALLOWED } from './src/data/jobOptions.js';
+import { validateJobFields, validateSalary } from './src/data/validation.js';
 import dns from 'node:dns';
 import { createLoginHandler } from './loginLimiter.js';
 import { createParseResumeHandler } from './resumeParser.js';
 
+// Prefer IPv4 when a host has both IPv4 and IPv6 addresses. Flaky home IPv6
+// otherwise causes intermittent "fetch failed" errors when calling Gemini.
 dns.setDefaultResultOrder('ipv4first');
 
 dotenv.config();
 
 const app = express();
+// Behind Railway's proxy: trust one hop so req.ip is the visitor's real address
+// (used by the sign-in attempt limits). Override with TRUST_PROXY if needed.
 app.set('trust proxy', Number.isNaN(Number(process.env.TRUST_PROXY)) ? process.env.TRUST_PROXY : Number(process.env.TRUST_PROXY ?? 1));
+// CORS: only the frontend origins listed in CORS_ORIGINS may call the API.
+// Comma-separated; an entry starting with "*." matches any subdomain, e.g.
+// CORS_ORIGINS=https://resumatch.vercel.app,*.vercel.app,http://localhost:5173
+// If CORS_ORIGINS is empty every origin is allowed (convenient for local dev only).
 const allowedOrigins = (process.env.CORS_ORIGINS || '').split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean);
 const isAllowedOrigin = (origin) => allowedOrigins.some((allowed) =>
   allowed.startsWith('*.') ? new URL(origin).hostname.endsWith(allowed.slice(1)) : origin === allowed);
@@ -28,10 +36,8 @@ app.use(cors({
 }));
 app.use(express.json());
 
-const REQUIRED_ENV = ['SUPABASE_URL', 'SUPABASE_SERVICE_KEY'];
+const REQUIRED_ENV = ['SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'GEMINI_API_KEY'];
 const missingEnv = REQUIRED_ENV.filter((name) => !process.env[name]);
-const geminiKeys = configuredGeminiKeys();
-if (!geminiKeys.length) missingEnv.push('GEMINI_API_KEY or RESUMATCH_1..5');
 if (missingEnv.length) {
   console.error(`Missing environment variables: ${missingEnv.join(', ')}. Set them in Railway > Variables (or .env locally).`);
   process.exit(1);
@@ -42,11 +48,10 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_KEY
 );
 
-const ai = createGeminiFailover({
-  keys: geminiKeys,
-  makeClient: (key) => new GoogleGenAI({ apiKey: key }),
-});
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+// Verifies the Supabase access token sent by the frontend (Authorization: Bearer <token>)
+// and attaches the signed-in user to req.user.
 const requireUser = async (req, res, next) => {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token) return res.status(401).json({ success: false, message: 'Please sign in again.' });
@@ -68,9 +73,11 @@ const requireRecruiter = (req, res, next) => {
 const JOB_FIELDS = ['title', 'location', 'work_type', 'employment_type', 'description', 'requirements'];
 const HIRING_STATUSES = ['open', 'closed'];
 
+// Optional fields: send '' or null to clear them.
 const CHOICE_FIELDS = { experience_level: EXPERIENCE_LEVELS, job_category: JOB_CATEGORIES };
 const SALARY_FIELDS = ['salary_min', 'salary_max'];
 
+// Returns { job, error }. Only known fields are copied from the request body.
 const pickJobFields = (body = {}) => {
   const job = {};
   for (const field of JOB_FIELDS) {
@@ -87,10 +94,9 @@ const pickJobFields = (body = {}) => {
     if (!(field in body)) continue;
     const raw = body[field];
     if (raw === '' || raw === null) { job[field] = null; continue; }
-    const value = Number(String(raw).replace(/[,\s₱]/g, ''));
-    if (!Number.isInteger(value) || value < 0 || value > SALARY_MAX_ALLOWED) {
-      return { job, error: 'Salary must be a whole number of pesos per month.' };
-    }
+    const salaryError = validateSalary(raw, field === 'salary_min' ? 'Minimum salary' : 'Maximum salary', SALARY_MAX_ALLOWED);
+    if (salaryError) return { job, error: salaryError };
+    const value = Number(String(raw).replaceAll(',', ''));
     job[field] = value;
   }
   if (job.salary_min != null && job.salary_max != null && job.salary_max < job.salary_min) {
@@ -107,9 +113,13 @@ const embedJob = async ({ title, work_type, employment_type, description, requir
   });
   return embeddingResult.embeddings[0].values;
 };
+// Health check (Railway uses this to know the deploy is up).
 app.get('/', (req, res) => res.send('ResuMatch API is running.'));
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+// Email + password sign-in with attempt limits (see loginLimiter.js).
+// A fresh client is used per request so a user's session never replaces the
+// service-role key on the shared `supabase` client.
 app.post('/api/login', createLoginHandler({
   supabase,
   secret: process.env.LOGIN_HASH_SECRET || process.env.SUPABASE_SERVICE_KEY,
@@ -122,7 +132,8 @@ app.post('/api/login', createLoginHandler({
 app.post('/api/post-job', requireUser, requireRecruiter, async (req, res) => {
   const { job, error: fieldError } = pickJobFields(req.body);
   if (fieldError) return res.status(400).json({ success: false, message: fieldError });
-  if (!job.title) return res.status(400).json({ success: false, message: 'Job title is required.' });
+  const validationError = Object.values(validateJobFields(job)).find(Boolean);
+  if (validationError) return res.status(400).json({ success: false, message: validationError });
 
   try {
     const vectorArray = await embedJob(job);
@@ -131,7 +142,7 @@ app.post('/api/post-job', requireUser, requireRecruiter, async (req, res) => {
       .from('job_postings')
       .insert([{
         ...job,
-        recruiter_id: req.user.id,
+        recruiter_id: req.user.id, // taken from the verified token, not the request body
         status: 'active',
         hiring_status: 'open',
         is_archived: false,
@@ -152,6 +163,7 @@ app.post('/api/post-job', requireUser, requireRecruiter, async (req, res) => {
   }
 });
 
+// Recruiters can filter their own listings; archived jobs are excluded by default.
 app.get('/api/jobs', requireUser, requireRecruiter, async (req, res) => {
   const status = req.query.status || 'all';
   if (!['open', 'closed', 'archived', 'all'].includes(status)) {
@@ -168,7 +180,7 @@ app.get('/api/jobs', requireUser, requireRecruiter, async (req, res) => {
     if (status === 'open') query = query.eq('is_archived', false).eq('hiring_status', 'open');
     if (status === 'closed') query = query.eq('is_archived', false).eq('hiring_status', 'closed');
     if (status === 'archived') query = query.eq('is_archived', true);
-    // 'all' returns every listing (open, closed and archived); each card shows its own status badge.
+    if (status === 'all') query = query.eq('is_archived', false);
 
     const { data, error } = await query;
     if (error) throw new Error(`Database query failed: ${error.message}`);
@@ -219,6 +231,8 @@ app.patch('/api/jobs/:id/hiring-status', requireUser, requireRecruiter, async (r
   return updateOwnedJob(req, res, updates, 'Update Hiring Status', true);
 });
 
+// Edit an existing job listing. Only the recruiter who owns it can update it.
+// The match vector is regenerated so candidate match scores reflect the new details.
 app.put('/api/jobs/:id', requireUser, requireRecruiter, async (req, res) => {
   const { job: updates, error: fieldError } = pickJobFields(req.body);
   if (fieldError) return res.status(400).json({ success: false, message: fieldError });
@@ -240,6 +254,8 @@ app.put('/api/jobs/:id', requireUser, requireRecruiter, async (req, res) => {
     }
 
     const merged = { ...existing, ...updates };
+    const validationError = Object.values(validateJobFields(merged)).find(Boolean);
+    if (validationError) return res.status(400).json({ success: false, message: validationError });
     const textChanged = ['title', 'work_type', 'employment_type', 'description', 'requirements']
       .some((field) => field in updates && updates[field] !== existing[field]);
     if (textChanged) updates.job_embedding = await embedJob(merged);
@@ -261,8 +277,12 @@ app.put('/api/jobs/:id', requireUser, requireRecruiter, async (req, res) => {
   }
 });
 
+// Read a candidate's PDF resume with Gemini. Failures return a reason and a
+// next step for the candidate (see resumeParser.js).
 app.post('/api/parse-resume', requireUser, createParseResumeHandler({ supabase, ai }));
 
+// Per-requirement match analysis for the signed-in candidate (see matchAnalysis.js).
+// Body: { jobIds: string[] } (max 25). Returns { success, data: { [jobId]: analysis } }.
 app.post('/api/match-analysis', requireUser, async (req, res) => {
   if (req.user?.user_metadata?.role !== 'job_seeker') {
     return res.status(403).json({ success: false, message: 'Only candidate accounts have match analysis.' });

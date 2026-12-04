@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PIPELINE_STAGES, STATUS_BY_STAGE, compareByRanking, normalizePipelineStage } from '../data/pipelineStages';
-import { listPipelineApplications, listRecruiterJobsForPipeline, subscribeToApplications, updateApplication } from '../data/services/pipelineService';
+import { supabase } from '../../supabaseClient.js';
+import { PIPELINE_STAGES, STATUS_BY_STAGE, normalizePipelineStage, stageTransitionError } from '../data/pipelineStages';
 
-export function usePipeline(recruiterId) {
+const APPLICATION_SELECT = `
+  *,
+  job_postings!inner(id, title, recruiter_id, is_archived, hiring_status),
+  candidate_profiles(*)
+`;
+
+export function usePipeline(recruiterId, { showArchived = false } = {}) {
   const [applications, setApplications] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [filters, setFilters] = useState({
     jobId: 'all',
     search: '',
     minMatch: 0,
-    showArchived: false,
+    showArchived,
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -23,8 +29,14 @@ export function usePipeline(recruiterId) {
     setError('');
     try {
       const [jobResult, applicationResult] = await Promise.all([
-        listRecruiterJobsForPipeline(recruiterId),
-        listPipelineApplications(recruiterId),
+        supabase.from('job_postings')
+          .select('id, title, is_archived, hiring_status')
+          .eq('recruiter_id', recruiterId)
+          .order('created_at', { ascending: false }),
+        supabase.from('applications')
+          .select(APPLICATION_SELECT)
+          .eq('job_postings.recruiter_id', recruiterId)
+          .order('applied_at', { ascending: false }),
       ]);
       if (currentRequest !== requestId.current) return;
       if (jobResult.error) throw jobResult.error;
@@ -34,6 +46,7 @@ export function usePipeline(recruiterId) {
       const availableIds = new Set(availableJobs.map((job) => job.id));
       setJobs(availableJobs);
       setApplications((applicationResult.data || [])
+        // Withdrawn applications leave the active pipeline.
         .filter((application) => availableIds.has(application.job_id) && application.status !== 'Withdrawn')
         .map((application) => ({ ...application, stage: normalizePipelineStage(application) })));
     } catch (loadError) {
@@ -50,28 +63,33 @@ export function usePipeline(recruiterId) {
 
   useEffect(() => {
     if (!recruiterId) return undefined;
-    return subscribeToApplications(`recruiter-pipeline-${recruiterId}`, () => refetch(), (status) => {
-      if (status === 'SUBSCRIBED') {
-        setError('');
-      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        setError('Live updates disconnected. Retry loading or refresh the page.');
-      }
-    });
+    const channel = supabase
+      .channel(`recruiter-pipeline-${recruiterId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, () => refetch())
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setError('');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setError('Live updates disconnected. Retry loading or refresh the page.');
+        }
+      });
+    return () => { supabase.removeChannel(channel); };
   }, [recruiterId, refetch]);
 
   const updateFilter = useCallback((key, value) => {
     setFilters((current) => ({ ...current, [key]: value }));
   }, []);
 
+  // details: a rejection reason string (legacy), or an object with
+  // { reason, feedback } for Rejected, or interview_* fields for Interview.
   const moveCandidate = useCallback(async (id, stage, details = {}) => {
     const extra = typeof details === 'string' ? { reason: details } : (details || {});
     const reason = extra.reason || '';
-    if (!PIPELINE_STAGES.some((item) => item.id === stage)) {
-      setError('Invalid pipeline stage.');
-      return false;
-    }
     const current = applications.find((item) => item.id === id);
-    if (!current || current.stage === stage) return true;
+    if (!current) { setError('This application is no longer available. Refresh the pipeline.'); return false; }
+    const transitionError = stageTransitionError(current.stage, stage, current.status);
+    if (transitionError) { setError(transitionError); return false; }
+    if (current.stage === stage) return true;
     const previous = current;
     const changes = {
       stage,
@@ -89,23 +107,30 @@ export function usePipeline(recruiterId) {
     setError('');
     setApplications((items) => items.map((item) => item.id === id ? updated : item));
     setAnnouncement(`${current.candidate_profiles?.firstName || 'Candidate'} moved to ${PIPELINE_STAGES.find((item) => item.id === stage)?.label}.`);
-    const { error: updateError } = await updateApplication(id, changes);
+    const { data: saved, error: updateError } = await supabase
+      .from('applications')
+      .update(changes)
+      .eq('id', id)
+      .eq('status', current.status)
+      .select('id')
+      .maybeSingle();
 
-    if (updateError) {
+    if (updateError || !saved) {
       console.error('Pipeline stage update error:', updateError);
       setApplications((items) => items.map((item) => item.id === id ? previous : item));
-      setError(updateError.message || 'Unable to move this candidate. The change was rolled back.');
+      setError(updateError?.message || 'This application changed elsewhere. Refresh the pipeline and try again.');
       setAnnouncement('Candidate move failed. The previous stage was restored.');
       return false;
     }
     return true;
   }, [applications]);
 
+  // Edit interview details without changing the stage (the candidate is notified by a DB trigger).
   const updateInterview = useCallback(async (id, fields) => {
     const previous = applications.find((item) => item.id === id);
     if (!previous) return false;
     setApplications((items) => items.map((item) => item.id === id ? { ...item, ...fields } : item));
-    const { error: updateError } = await updateApplication(id, fields);
+    const { error: updateError } = await supabase.from('applications').update(fields).eq('id', id);
     if (updateError) {
       setApplications((items) => items.map((item) => item.id === id ? previous : item));
       setError(updateError.message || 'Unable to update the interview.');
@@ -115,10 +140,11 @@ export function usePipeline(recruiterId) {
   }, [applications]);
 
   const saveNotes = useCallback(async (id, notes) => {
+    if (String(notes ?? '').length > 2000) { setError('Recruiter notes must be 2000 characters or fewer.'); return false; }
     const previous = applications.find((item) => item.id === id);
     if (!previous) return false;
     setApplications((items) => items.map((item) => item.id === id ? { ...item, notes } : item));
-    const { error: updateError } = await updateApplication(id, { notes });
+    const { error: updateError } = await supabase.from('applications').update({ notes }).eq('id', id);
     if (updateError) {
       setApplications((items) => items.map((item) => item.id === id ? previous : item));
       setError(updateError.message || 'Unable to save candidate notes.');
@@ -142,7 +168,7 @@ export function usePipeline(recruiterId) {
   }, [applications, filters]);
 
   const groupedByStage = useMemo(() => Object.fromEntries(
-    PIPELINE_STAGES.map(({ id }) => [id, filteredApplications.filter((application) => application.stage === id).sort(compareByRanking)]),
+    PIPELINE_STAGES.map(({ id }) => [id, filteredApplications.filter((application) => application.stage === id)]),
   ), [filteredApplications]);
 
   return {

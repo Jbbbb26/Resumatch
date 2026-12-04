@@ -1,45 +1,52 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { supabase } from '../../../supabaseClient.js';
 import { ShareButton, companyShareUrl } from './ShareButton';
-import { ALLOWED_IMAGE_TYPES, MAX_GALLERY_PHOTOS, galleryFrom } from '../../data/companyMediaRules';
-import { useCompanyData } from '../../hooks/useCompanyData';
+import { validateLocation, validateOptionalText, validateRequiredText, validateWebUrl } from '../../data/validation';
+import {
+  ALLOWED_IMAGE_TYPES, MAX_GALLERY_PHOTOS, MAX_LOGO_BYTES, MAX_PHOTO_BYTES, addGalleryPhotos, galleryFrom, validateImage,
+  removeCompanyLogo, removeGalleryPhoto, uploadCompanyLogo,
+} from '../../data/services/companyMedia';
 
-import { WEB_ADDRESS_MESSAGE, normalizeWebAddress } from '../../data/webAddress';
-
-const validCompanyWebsite = normalizeWebAddress;
+const validCompanyWebsite = (value) => {
+  if (!value || !value.trim()) return '';
+  return validateWebUrl(value, 'Website') ? null : value.trim();
+};
 
 export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
-  const {
-    addGalleryPhotos, getEmployerProfile, listOpenJobsForRecruiter, removeCompanyLogo,
-    removeGalleryPhoto, saveEmployerProfile, uploadCompanyLogo,
-  } = useCompanyData();
   const [activeTab, setActiveTab] = useState('about');
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [jobs, setJobs] = useState([]);
-
+  
   const [isLoadingProfile, setIsLoadingProfile] = useState(true);
   const [profileError, setProfileError] = useState('');
-  const [websiteError, setWebsiteError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [profileSuccess, setProfileSuccess] = useState('');
   const [companyExists, setCompanyExists] = useState(false);
   const [companyData, setCompanyData] = useState({
     companyName: '', website: '', industry: '', size: '', location: '', description: ''
   });
+  // Logo and gallery are saved immediately when uploaded (not with "Save Details").
   const [logo, setLogo] = useState({ url: null, path: null });
   const [gallery, setGallery] = useState([]);
-  const [mediaBusy, setMediaBusy] = useState(null);
+  const [mediaBusy, setMediaBusy] = useState(null); // 'logo' | 'gallery' | null
   const [mediaError, setMediaError] = useState('');
   const [mediaMessage, setMediaMessage] = useState('');
   const logoInputRef = useRef(null);
   const galleryInputRef = useRef(null);
 
+  // Load saved company details every time the recruiter opens this modal.
   useEffect(() => {
     let active = true;
     const fetchCompany = async () => {
       if (!user?.id) { if (active) setIsLoadingProfile(false); return; }
       setIsLoadingProfile(true);
       setProfileError('');
-      const { data, error } = await getEmployerProfile(user.id);
+      const { data, error } = await supabase
+        .from('employers')
+        .select('id, companyName, website, industry, size, location, description, logo_url, logo_path, gallery_photos')
+        .eq('id', user.id)
+        .maybeSingle();
       if (!active) return;
       if (error) {
         setProfileError(`Could not load company profile: ${error.message}`);
@@ -65,7 +72,13 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
   useEffect(() => {
     const fetchJobs = async () => {
       if (!user?.id) return;
-      const { data } = await listOpenJobsForRecruiter(user.id);
+      const { data } = await supabase
+        .from('job_postings')
+        .select('*')
+        .eq('recruiter_id', user.id)
+        .eq('is_archived', false)
+        .eq('hiring_status', 'open')
+        .order('created_at', { ascending: false });
       if (data) setJobs(data);
     };
     fetchJobs();
@@ -73,16 +86,17 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
 
   const handleSave = async () => {
     if (!user?.id) { setProfileError('Please sign in again before saving.'); return; }
-    if (!companyData.companyName.trim()) {
-      setProfileError('Company name is required.');
-      return;
-    }
+    const errors = {
+      companyName: validateRequiredText(companyData.companyName, 'Company name', 120),
+      website: validateWebUrl(companyData.website, 'Website'),
+      industry: validateOptionalText(companyData.industry, 'Industry', 100),
+      size: validateOptionalText(companyData.size, 'Company size', 50),
+      location: validateLocation(companyData.location, 'Primary location'),
+      description: validateOptionalText(companyData.description, 'Description', 2000),
+    };
+    setFieldErrors(errors);
+    if (Object.values(errors).some(Boolean)) return;
     const website = validCompanyWebsite(companyData.website);
-    if (website === null) {
-      setWebsiteError(WEB_ADDRESS_MESSAGE);
-      return;
-    }
-    setWebsiteError('');
     const details = {
       companyName: companyData.companyName.trim(),
       website,
@@ -95,7 +109,14 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
     setProfileError('');
     setProfileSuccess('');
     try {
-      const { data, error } = await saveEmployerProfile(user, details, companyExists);
+      // The employer row normally exists from login/sign-up. Insert it if missing.
+      // Only the currently signed-in employer's ID is used.
+      const request = companyExists
+        ? supabase.from('employers').update(details).eq('id', user.id)
+        : supabase.from('employers').insert({ id: user.id, email: user.email, ...details });
+      const { data, error } = await request
+        .select('id, companyName, website, industry, size, location, description')
+        .single();
       if (error) throw error;
       setCompanyExists(true);
       setCompanyData({
@@ -112,6 +133,7 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
     }
   };
 
+  // ---------------------------------------------------------------- logo + gallery
   const mediaUser = { id: user?.id, email: user?.email, name: companyData.companyName || user?.name };
   const applyMediaRow = (row) => {
     setCompanyExists(true);
@@ -137,6 +159,8 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    const problem = validateImage(file, MAX_LOGO_BYTES);
+    if (problem) { setMediaError(problem); return; }
     runMedia('logo', () => uploadCompanyLogo(mediaUser, file, { exists: companyExists, previousPath: logo.path }), 'Logo updated.');
   };
   const handleRemoveLogo = () => runMedia('logo', () => removeCompanyLogo(mediaUser, { exists: companyExists, previousPath: logo.path }), 'Logo removed.');
@@ -144,6 +168,8 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
     const files = Array.from(event.target.files || []);
     event.target.value = '';
     if (!files.length) return;
+    const problem = files.map((file) => validateImage(file, MAX_PHOTO_BYTES)).find(Boolean);
+    if (problem) { setMediaError(problem); return; }
     runMedia('gallery', () => addGalleryPhotos(mediaUser, files, { exists: companyExists, current: gallery }), (result) => (
       result?.skipped ? `Added ${files.length - result.skipped} photo(s). ${result.skipped} skipped: the limit is ${MAX_GALLERY_PHOTOS}.` : 'Photos added.'
     ));
@@ -156,7 +182,7 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
 
   const updateField = (field, value) => {
     setCompanyData(prev => ({ ...prev, [field]: value }));
-    if (field === 'website') setWebsiteError('');
+    setFieldErrors(prev => ({ ...prev, [field]: '' }));
   };
 
   const inputClass = `w-full border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-[#ea6036] transition-colors ${isDarkMode ? 'bg-[#0a121c] border-white/10 text-white' : 'bg-white border-slate-300 text-slate-900'}`;
@@ -165,14 +191,15 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 transition-opacity duration-200" aria-modal="true">
       <div className={`fixed inset-0 backdrop-blur-md transition-opacity ${isDarkMode ? 'bg-[#04080e]/80' : 'bg-slate-900/30'}`} onClick={handleOverlayClick}></div>
-
+      
       <div className={`relative w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden z-10 flex flex-col max-h-[90vh] transition-colors duration-200 ${isDarkMode ? 'bg-[#0d1622] border border-[#1b2b3b]' : 'bg-white border border-slate-200'}`}>
-
+        
+        {/* Header Section */}
         <div className={`p-6 sm:p-8 border-b ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-slate-50'}`}>
           <button onClick={onClose} className={`absolute top-4 right-4 p-2 rounded-full transition-colors z-20 ${isDarkMode ? 'hover:bg-white/10 text-slate-400 hover:text-white' : 'hover:bg-slate-200 text-slate-500 hover:text-slate-900'}`}>
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
           </button>
-
+          
           <div className="flex items-center gap-5">
             <div className={`relative w-16 h-16 shrink-0 overflow-hidden rounded-2xl flex items-center justify-center text-2xl font-bold shadow-sm transition-colors ${isDarkMode ? 'bg-[#0a121c] border border-white/10 text-white' : 'bg-white border border-slate-200 text-slate-900'}`}>
               {(companyData.companyName || user?.name || 'CO').trim().split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toUpperCase()}
@@ -185,7 +212,7 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
               </h1>
               <p className={`mt-1.5 text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                 Company profile
-                {user?.id && <> · <a href={`/companies/${encodeURIComponent(user.id)}`} target="_blank" rel="noopener noreferrer" className="font-semibold text-[#ea6036] hover:underline">View public page ↗</a>
+                {user?.id && <> · <a href={`/companies/${encodeURIComponent(user.id)}`} target="_blank" rel="noopener noreferrer" className="font-semibold text-[#ea6036] hover:underline">View public page</a>
                   {' · '}
                   <ShareButton url={companyShareUrl(user.id)} title={`${companyData.companyName || 'Our company'} on ResuMatch`}
                     text={`See ${companyData.companyName || 'our company'}'s profile and open jobs on ResuMatch.`} label="Share page"
@@ -206,6 +233,7 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
           </div>
         </div>
 
+        {/* Navigation Tabs */}
         <div className={`flex items-center gap-6 px-6 sm:px-8 border-b transition-colors ${isDarkMode ? 'border-[#1b2b3b]' : 'border-slate-200'}`}>
           {['about', 'jobs'].map((tab) => (
             <button
@@ -218,14 +246,16 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
           ))}
         </div>
 
+        {/* Content Area */}
         <div className="flex-1 overflow-y-auto p-6 sm:p-8">
-
+          
           {isLoadingProfile && <p role="status" className="mb-4 text-sm text-slate-500">Loading saved company details...</p>}
           {profileError && <p role="alert" className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">{profileError}</p>}
           {profileSuccess && <p role="status" className="mb-4 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{profileSuccess}</p>}
           {mediaError && <p role="alert" className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">{mediaError}</p>}
           {mediaMessage && <p role="status" className="mb-4 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{mediaMessage}</p>}
 
+          {/* ABOUT TAB */}
           {activeTab === 'about' && (
             <div className="space-y-8 animate-in fade-in duration-300">
               <div className="flex items-center justify-between">
@@ -241,33 +271,29 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
 
               {isEditing ? (
                 <div className="grid gap-6 sm:grid-cols-2">
-                  <div><label className={labelClass}>Company Name</label><input value={companyData.companyName} onChange={e => updateField('companyName', e.target.value)} required className={inputClass} /></div>
-                  <div>
-                    <label htmlFor="company-website" className={labelClass}>Website</label>
-                    <input id="company-website" value={companyData.website} onChange={e => updateField('website', e.target.value)} onBlur={() => setWebsiteError(validCompanyWebsite(companyData.website) === null ? WEB_ADDRESS_MESSAGE : '')} placeholder="https://example.com" aria-invalid={Boolean(websiteError)} aria-describedby={websiteError ? 'company-website-error' : undefined} className={`${inputClass} ${websiteError ? '!border-red-500' : ''}`} />
-                    {websiteError && <p id="company-website-error" role="alert" className="mt-1 text-xs text-red-500">{websiteError}</p>}
-                  </div>
-                  <div><label className={labelClass}>Industry</label><input value={companyData.industry} onChange={e => updateField('industry', e.target.value)} className={inputClass} /></div>
-                  <div><label className={labelClass}>Company Size</label><input value={companyData.size} onChange={e => updateField('size', e.target.value)} placeholder="e.g. 51-100" className={inputClass} /></div>
-                  <div><label className={labelClass}>Primary Location</label><input value={companyData.location} onChange={e => updateField('location', e.target.value)} className={inputClass} /></div>
-                  <div className="sm:col-span-2"><label className={labelClass}>About the Company</label><textarea rows="5" value={companyData.description} onChange={e => updateField('description', e.target.value)} className={`resize-none ${inputClass}`} /></div>
+                  <div><label className={labelClass}>Company Name</label><input value={companyData.companyName} onChange={e => updateField('companyName', e.target.value)} required maxLength={120} className={inputClass} />{fieldErrors.companyName && <p className="mt-1 text-xs text-red-500">{fieldErrors.companyName}</p>}</div>
+                  <div><label className={labelClass}>Website</label><input type="url" value={companyData.website} onChange={e => updateField('website', e.target.value)} placeholder="https://example.com" maxLength={2048} aria-invalid={Boolean(fieldErrors.website)} className={inputClass} />{fieldErrors.website && <p role="alert" className="mt-1 text-xs text-red-500">{fieldErrors.website}</p>}</div>
+                  <div><label className={labelClass}>Industry</label><input value={companyData.industry} onChange={e => updateField('industry', e.target.value)} maxLength={100} className={inputClass} />{fieldErrors.industry && <p className="mt-1 text-xs text-red-500">{fieldErrors.industry}</p>}</div>
+                  <div><label className={labelClass}>Company Size</label><input value={companyData.size} onChange={e => updateField('size', e.target.value)} maxLength={50} placeholder="e.g. 51-100" className={inputClass} />{fieldErrors.size && <p className="mt-1 text-xs text-red-500">{fieldErrors.size}</p>}</div>
+                  <div><label className={labelClass}>Primary Location</label><input value={companyData.location} onChange={e => updateField('location', e.target.value)} required maxLength={120} aria-invalid={Boolean(fieldErrors.location)} className={inputClass} />{fieldErrors.location && <p role="alert" className="mt-1 text-xs text-red-500">{fieldErrors.location}</p>}</div>
+                  <div className="sm:col-span-2"><label className={labelClass}>About the Company</label><textarea rows="5" value={companyData.description} onChange={e => updateField('description', e.target.value)} maxLength={2000} className={`resize-none ${inputClass}`} />{fieldErrors.description && <p className="mt-1 text-xs text-red-500">{fieldErrors.description}</p>}</div>
                 </div>
               ) : (
                 <div className="space-y-6">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-y-4 gap-x-8">
                     <div className="sm:col-span-1 text-sm font-bold text-slate-500">Website</div>
                     <div className={`sm:col-span-2 text-sm font-medium ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{validCompanyWebsite(companyData.website) ? <a href={validCompanyWebsite(companyData.website)} target="_blank" rel="noopener noreferrer" className="text-indigo-500 hover:underline">{companyData.website}</a> : 'Not provided'}</div>
-
+                    
                     <div className="sm:col-span-1 text-sm font-bold text-slate-500">Industry</div>
                     <div className={`sm:col-span-2 text-sm font-medium ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{companyData.industry || '-'}</div>
-
+                    
                     <div className="sm:col-span-1 text-sm font-bold text-slate-500">Company size</div>
                     <div className={`sm:col-span-2 text-sm font-medium ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{companyData.size || '-'}</div>
-
+                    
                     <div className="sm:col-span-1 text-sm font-bold text-slate-500">Primary location</div>
                     <div className={`sm:col-span-2 text-sm font-medium ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{companyData.location || '-'}</div>
                   </div>
-
+                  
                   <div className={`pt-6 border-t leading-relaxed text-sm ${isDarkMode ? 'border-white/10 text-slate-300' : 'border-slate-200 text-slate-700'}`}>
                     {companyData.description || 'No description provided.'}
                   </div>
@@ -308,10 +334,11 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
             </div>
           )}
 
+          {/* JOBS TAB */}
           {activeTab === 'jobs' && (
             <div className="animate-in fade-in duration-300">
                <h2 className={`mb-6 text-xl font-serif font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Active Roles</h2>
-
+               
                <div className="grid gap-4 sm:grid-cols-2">
                  {jobs.length === 0 ? (
                    <div className={`sm:col-span-2 py-10 text-center rounded-xl border ${isDarkMode ? 'bg-[#121b27] border-white/5 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'}`}>
