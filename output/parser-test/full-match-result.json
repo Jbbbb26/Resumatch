@@ -1,0 +1,71 @@
+{
+  "job": "Customer Support Specialist - Full Match Test",
+  "candidate": "Maya Torres (fictional test data)",
+  "score": 98,
+  "coverage": 0.971,
+  "overallSimilarity": 0.915,
+  "requirements": [
+    {
+      "text": "Resolve customer tickets with Zendesk and record each solution in a knowledge base.",
+      "source": "requirement",
+      "weight": 1,
+      "similarity": 0.835,
+      "credit": 0.913,
+      "status": "met",
+      "matchMethod": "embedding",
+      "evidence": "Customer Support Specialist - Full Match Test: Resolve customer tickets with Zendesk and record each solution in a knowledge base.",
+      "evidenceType": "experience"
+    },
+    {
+      "text": "Answer customer questions by email and live chat with clear, polite responses.",
+      "source": "requirement",
+      "weight": 1,
+      "similarity": 0.877,
+      "credit": 1,
+      "status": "met",
+      "matchMethod": "embedding",
+      "evidence": "Customer Support Specialist - Full Match Test: Answer customer questions by email and live chat with clear, polite responses.",
+      "evidenceType": "experience"
+    },
+    {
+      "text": "Track response-time targets and escalate complex product issues to the support lead.",
+      "source": "requirement",
+      "weight": 1,
+      "similarity": 0.882,
+      "credit": 1,
+      "status": "met",
+      "matchMethod": "embedding",
+      "evidence": "Customer Support Specialist - Full Match Test: Track response-time targets and escalate complex product issues to the support lead.",
+      "evidenceType": "experience"
+    }
+  ],
+  "parsedResume": {
+    "experience": [
+      {
+        "title": "Customer Support Specialist - Full Match Test",
+        "company": "Example Support Lab",
+        "startDate": "2023",
+        "endDate": "2026",
+        "responsibilities": [
+          "Resolve customer tickets with Zendesk and record each solution in a knowledge base.",
+          "Answer customer questions by email and live chat with clear, polite responses.",
+          "Track response-time targets and escalate complex product issues to the support lead."
+        ]
+      }
+    ],
+    "education": [],
+    "skills": [
+      "Zendesk",
+      "Customer support",
+      "Live chat",
+      "Email support",
+      "Ticket management",
+      "Knowledge base",
+      "Service targets",
+      "Issue escalation"
+    ],
+    "originalFileName": "full-match-test-resume.pdf",
+    "phone": "+63 917 000 5678",
+    "location": "Quezon City, Metro Manila"
+  }
+}
