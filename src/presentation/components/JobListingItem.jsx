@@ -83,7 +83,7 @@ export function JobListingItem({
           <div className={`text-xl font-bold ${isDarkMode ? 'text-[#4fa784]' : 'text-emerald-600'}`}>{topMatch}</div>
           <div className={`text-[10px] uppercase tracking-wider ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>top match</div>
         </div>
-        <div className="ml-auto grid w-full grid-cols-2 gap-2 sm:w-[490px] sm:grid-cols-5">
+        <div className="grid w-full min-w-0 grid-cols-2 gap-2 min-[480px]:grid-cols-3 2xl:grid-cols-5">
           <button type="button" onClick={() => onReview(job)} className={actionBtn}>Review</button>
           <button type="button" onClick={() => onEdit(job)} className={actionBtn}>Edit</button>
           <button type="button" onClick={() => onClone(job)} className={actionBtn}>Duplicate</button>

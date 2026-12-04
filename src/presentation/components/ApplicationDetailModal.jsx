@@ -122,26 +122,26 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="presentation">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-4" role="presentation">
       <button type="button" aria-label="Close application details" onClick={onClose} className={`fixed inset-0 backdrop-blur-sm ${isDarkMode ? 'bg-[#04080e]/80' : 'bg-slate-900/30'}`} />
       <section role="dialog" aria-modal="true" aria-labelledby="application-detail-title"
-        className={`relative z-10 flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${isDarkMode ? 'border-[#1b2b3b] bg-[#0d1622]' : 'border-slate-200 bg-white'}`}>
-        <header className={`flex items-start justify-between gap-4 border-b p-6 ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
+        className={`relative z-10 flex max-h-[calc(100dvh-1rem)] w-full max-w-xl flex-col overflow-hidden rounded-2xl border shadow-2xl sm:max-h-[90vh] ${isDarkMode ? 'border-[#1b2b3b] bg-[#0d1622]' : 'border-slate-200 bg-white'}`}>
+        <header className={`flex items-start justify-between gap-3 border-b p-4 sm:p-6 ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
           <div className="min-w-0">
             <p className={`mb-1 text-xs font-semibold uppercase tracking-wider ${isDarkMode ? 'text-[#4fa784]' : 'text-emerald-600'}`}>Application details</p>
-            <h2 id="application-detail-title" className={`text-2xl font-serif font-bold ${heading}`}>{isLoading ? 'Loading…' : title}</h2>
+            <h2 id="application-detail-title" className={`break-words font-serif text-xl font-bold sm:text-2xl ${heading}`}>{isLoading ? 'Loading…' : title}</h2>
             {!isLoading && !error && (
               <p className={`mt-1 text-sm ${muted}`}>
                 {[companyName, job?.location, `Applied ${formatDate(application.applied_at, { dateStyle: 'medium' })}`].filter(Boolean).join(' · ')}
               </p>
             )}
           </div>
-          <button ref={closeRef} type="button" onClick={onClose} aria-label="Close" className={`rounded-full p-2 ${isDarkMode ? 'text-slate-400 hover:bg-white/10' : 'text-slate-500 hover:bg-slate-100'}`}>
+          <button ref={closeRef} type="button" onClick={onClose} aria-label="Close" className={`shrink-0 rounded-full p-2 ${isDarkMode ? 'text-slate-400 hover:bg-white/10' : 'text-slate-500 hover:bg-slate-100'}`}>
             <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
         </header>
 
-        <div className="space-y-5 overflow-y-auto p-6">
+        <div className="min-h-0 space-y-5 overflow-y-auto p-4 sm:p-6">
           {error ? (
             <p role="alert" className="text-sm text-red-500">{error}</p>
           ) : isLoading ? (

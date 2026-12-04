@@ -10,9 +10,9 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 
 function PipelineSkeleton({ isDarkMode }) {
   return (
-    <div className="flex min-w-max gap-4 overflow-hidden" aria-label="Loading hiring pipeline">
+    <div className="flex w-full gap-4 overflow-x-auto" aria-label="Loading hiring pipeline">
       {[0, 1, 2, 3, 4, 5].map((column) => (
-        <div key={column} className={`h-[min(68vh,680px)] w-[300px] animate-pulse rounded-2xl border p-4 ${isDarkMode ? 'border-white/5 bg-[#101924]' : 'border-slate-200 bg-slate-100'}`}>
+        <div key={column} className={`h-[min(68vh,680px)] w-[300px] shrink-0 animate-pulse rounded-2xl border p-4 ${isDarkMode ? 'border-white/5 bg-[#101924]' : 'border-slate-200 bg-slate-100'}`}>
           <div className={`mb-5 h-8 rounded-xl ${isDarkMode ? 'bg-white/5' : 'bg-white'}`} />
           {[0, 1, 2].map((card) => <div key={card} className={`mb-3 h-28 rounded-xl ${isDarkMode ? 'bg-white/5' : 'bg-white'}`} />)}
         </div>
@@ -78,7 +78,7 @@ export function PipelinePage({ user, isDarkMode }) {
       </div>
 
       {pipeline.error && (
-        <div role="alert" className={`fixed bottom-5 right-5 z-40 flex max-w-lg items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-xl ${isDarkMode ? 'border-red-900/50 bg-[#36191b] text-red-100' : 'border-red-200 bg-red-50 text-red-700'}`}>
+        <div role="alert" className={`fixed bottom-4 left-4 right-4 z-40 flex max-w-lg items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-xl sm:bottom-5 sm:left-auto sm:right-5 ${isDarkMode ? 'border-red-900/50 bg-[#36191b] text-red-100' : 'border-red-200 bg-red-50 text-red-700'}`}>
           <span>{pipeline.error}</span>
           <button type="button" onClick={pipeline.refetch} className="shrink-0 rounded-lg bg-[#ea6036] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#d8552e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ea6036]">Retry</button>
           <button type="button" aria-label="Dismiss pipeline error" onClick={() => pipeline.setError('')} className="rounded px-2 py-1 font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-500">×</button>

@@ -194,25 +194,25 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
   const labelClass = `text-xs font-bold uppercase tracking-wider mb-1.5 block ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 transition-opacity duration-200" aria-modal="true">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 transition-opacity duration-200 sm:p-6" aria-modal="true">
       <div className={`fixed inset-0 backdrop-blur-md transition-opacity ${isDarkMode ? 'bg-[#04080e]/80' : 'bg-slate-900/30'}`} onClick={handleOverlayClick}></div>
       
-      <div className={`relative w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden z-10 flex flex-col max-h-[90vh] transition-colors duration-200 ${isDarkMode ? 'bg-[#0d1622] border border-[#1b2b3b]' : 'bg-white border border-slate-200'}`}>
+      <div className={`relative z-10 flex max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl shadow-2xl transition-colors duration-200 sm:max-h-[90vh] ${isDarkMode ? 'bg-[#0d1622] border border-[#1b2b3b]' : 'bg-white border border-slate-200'}`}>
         
         {/* Header Section */}
-        <div className={`p-6 sm:p-8 border-b ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-slate-50'}`}>
+        <div className={`border-b p-4 sm:p-8 ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-slate-50'}`}>
           <button onClick={onClose} className={`absolute top-4 right-4 p-2 rounded-full transition-colors z-20 ${isDarkMode ? 'hover:bg-white/10 text-slate-400 hover:text-white' : 'hover:bg-slate-200 text-slate-500 hover:text-slate-900'}`}>
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
           </button>
           
-          <div className="flex items-center gap-5">
-            <div className={`relative w-16 h-16 shrink-0 overflow-hidden rounded-2xl flex items-center justify-center text-2xl font-bold shadow-sm transition-colors ${isDarkMode ? 'bg-[#0a121c] border border-white/10 text-white' : 'bg-white border border-slate-200 text-slate-900'}`}>
+          <div className="flex min-w-0 items-start gap-3 pr-8 sm:items-center sm:gap-5 sm:pr-0">
+            <div className={`relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-xl font-bold shadow-sm transition-colors sm:h-16 sm:w-16 sm:text-2xl ${isDarkMode ? 'bg-[#0a121c] border border-white/10 text-white' : 'bg-white border border-slate-200 text-slate-900'}`}>
               {(companyData.companyName || user?.name || 'CO').trim().split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toUpperCase()}
               {logo.url && <img src={logo.url} alt="Company logo" className="absolute inset-0 h-full w-full bg-white object-contain p-1" />}
               {mediaBusy === 'logo' && <span className="absolute inset-0 flex items-center justify-center bg-black/50"><span className="h-5 w-5 animate-spin rounded-full border-2 border-white/40 border-t-white" /></span>}
             </div>
             <div className="min-w-0">
-              <h1 className={`text-2xl font-serif font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+              <h1 className={`break-words font-serif text-xl font-bold sm:text-2xl ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                 {companyData.companyName || user?.name || 'Company Workspace'}
               </h1>
               <p className={`mt-1.5 text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -239,7 +239,7 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
         </div>
 
         {/* Navigation Tabs */}
-        <div className={`flex items-center gap-6 px-6 sm:px-8 border-b transition-colors ${isDarkMode ? 'border-[#1b2b3b]' : 'border-slate-200'}`}>
+        <div className={`flex items-center gap-6 border-b px-4 transition-colors sm:px-8 ${isDarkMode ? 'border-[#1b2b3b]' : 'border-slate-200'}`}>
           {['about', 'jobs'].map((tab) => (
             <button
               key={tab}
@@ -252,7 +252,7 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
         </div>
 
         {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-6 sm:p-8">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-8">
           
           {isLoadingProfile && <p role="status" className="mb-4 text-sm text-slate-500">Loading saved company details...</p>}
           {profileError && <p role="alert" className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">{profileError}</p>}

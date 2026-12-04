@@ -307,18 +307,18 @@ export default function Login() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F9FA] relative font-sans">
-      <header className="flex items-center justify-between px-6 py-4 bg-white shadow-sm">
+      <header className="flex items-center justify-between gap-3 bg-white px-4 py-4 shadow-sm sm:px-6">
         <div className="flex items-center gap-2">
           <img src={AppIcon} alt="ResuMatch Logo" className="w-10 h-10 object-cover rounded" />
-          <span className="text-xl font-bold font-serif text-slate-900">ResuMatch</span>
+          <span className="font-serif text-lg font-bold text-slate-900 sm:text-xl">ResuMatch</span>
         </div>
-        <div className="flex items-center gap-6 text-sm text-slate-600">
+        <div className="flex items-center gap-2 text-right text-xs text-slate-600 sm:text-sm">
           <Link to="/signup" className="font-semibold text-indigo-600 hover:text-indigo-700">Create an account</Link>
         </div>
       </header>
 
       <main className="flex-grow flex items-center justify-center p-4">
-        <div className="bg-white max-w-md w-full rounded-2xl shadow-sm border border-slate-100 p-8 space-y-6">
+        <div className="w-full max-w-md space-y-6 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm sm:p-8">
           
           <div className="text-center space-y-1">
             <h1 className="text-2xl font-bold font-serif text-slate-900">Welcome back</h1>
