@@ -47,3 +47,12 @@ browser and the API.
 
 Environment variables: copy `.env.example` to `.env` (one file at the repo root for both
 the frontend and the API). Supabase setup: see `supabase/README.md`.
+
+For Gemini, configure `GEMINI_API_KEY` and optionally `RESUMATCH_1` through
+`RESUMATCH_5` on the server (in `.env` locally and Railway Variables in production).
+At least one of these keys is required. The API tries another configured key when
+Gemini returns a rate limit, access denial, server error, or network error. Gemini
+quotas are per Google project, so keys from the same project share the same quota.
+Keep all Gemini keys and `SUPABASE_SERVICE_KEY` out of `VITE_` variables and source control.
+
+Staging environment for ResuMatch testing.
