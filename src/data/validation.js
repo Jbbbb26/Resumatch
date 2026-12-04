@@ -1,5 +1,6 @@
 import { jobTextOnly } from './services/jobText.js';
 import { EMPLOYMENT_TYPES, SALARY_MAX_ALLOWED, WORK_TYPES } from './jobOptions.js';
+import { skillTagError } from './jobSkills.js';
 
 const text = (value) => String(value ?? '').trim();
 const hasContent = (value) => /[\p{L}\p{N}]/u.test(text(value));
@@ -104,6 +105,7 @@ export function validateJobFields(job) {
     employment_type: EMPLOYMENT_TYPES.includes(job.employment_type) ? '' : 'Choose a valid employment type.',
     description: validateRequiredText(jobTextOnly(job.description), 'Description', 5000),
     requirements: validateRequiredText(jobTextOnly(job.requirements), 'Requirements', 3000),
+    skills: skillTagError(job),
     salary_min: validateSalary(job.salary_min, 'Minimum salary'),
     salary_max: validateSalary(job.salary_max, 'Maximum salary'),
   };

@@ -2,7 +2,7 @@
 -- attached to an application for their own listing.
 update storage.buckets set public = false where id = 'resumes';
 
-create function public.can_read_resume_version(p_path text)
+create or replace function public.can_read_resume_version(p_path text)
 returns boolean language sql stable security definer set search_path = ''
 as $$
   select split_part(p_path, '/', 2) = auth.uid()::text or exists (
@@ -13,20 +13,25 @@ $$;
 revoke all on function public.can_read_resume_version(text) from public;
 grant execute on function public.can_read_resume_version(text) to authenticated, anon;
 
+drop policy if exists "Read submitted resume versions" on storage.objects;
 create policy "Read submitted resume versions" on storage.objects
   for select to authenticated using (
     bucket_id = 'resumes' and name like 'versions/%' and public.can_read_resume_version(name)
   );
+drop policy if exists "Limit reads of resume versions" on storage.objects;
 create policy "Limit reads of resume versions" on storage.objects as restrictive
   for select to authenticated, anon using (
     bucket_id <> 'resumes' or name not like 'versions/%' or public.can_read_resume_version(name)
   );
+drop policy if exists "Reserve resume version uploads for service" on storage.objects;
 create policy "Reserve resume version uploads for service" on storage.objects as restrictive
   for insert to authenticated, anon with check (bucket_id <> 'resumes' or name not like 'versions/%');
+drop policy if exists "Reserve resume version updates for service" on storage.objects;
 create policy "Reserve resume version updates for service" on storage.objects as restrictive
   for update to authenticated, anon
   using (bucket_id <> 'resumes' or name not like 'versions/%')
   with check (bucket_id <> 'resumes' or name not like 'versions/%');
+drop policy if exists "Reserve resume version deletion for service" on storage.objects;
 create policy "Reserve resume version deletion for service" on storage.objects as restrictive
   for delete to authenticated, anon using (bucket_id <> 'resumes' or name not like 'versions/%');
 
@@ -142,7 +147,7 @@ revoke execute on function public.apply_to_job(uuid, numeric, jsonb) from public
 revoke execute on function public.reapply_to_job(uuid, numeric) from public, anon, authenticated;
 revoke insert on public.applications from anon, authenticated;
 
-create function public.guard_reviewed_application_fields()
+create or replace function public.guard_reviewed_application_fields()
 returns trigger language plpgsql set search_path = ''
 as $$
 begin
@@ -156,12 +161,13 @@ begin
 end;
 $$;
 
+drop trigger if exists guard_reviewed_application_fields on public.applications;
 create trigger guard_reviewed_application_fields before update on public.applications
   for each row execute function public.guard_reviewed_application_fields();
 
 -- Manual profile edits replace the JSON document. Keep the stored resume
 -- reference unless the save explicitly changes or clears it.
-create function public.preserve_active_resume_reference()
+create or replace function public.preserve_active_resume_reference()
 returns trigger language plpgsql set search_path = ''
 as $$
 begin
@@ -172,5 +178,6 @@ begin
   return new;
 end;
 $$;
+drop trigger if exists preserve_active_resume_reference on public.candidate_profiles;
 create trigger preserve_active_resume_reference before update of resume_data on public.candidate_profiles
   for each row execute function public.preserve_active_resume_reference();

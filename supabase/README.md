@@ -3,9 +3,12 @@
 Everything the app needs in Supabase, in the order to set it up.
 Project ref used by the current app: `szrjvrfdjadaltxoqsiq`
 
+The local `.env` targets this StagingResumatch project. The CLI's linked project can be different; check `supabase/.temp/project-ref` before using `--linked`, or pass `--linked --project-ref szrjvrfdjadaltxoqsiq` when intentionally targeting staging. The job skill tag and durable match refresh migrations were verified on staging on December 4, 2026.
+The reviewed-application and job-publishing migrations were also applied and their key objects verified on staging on December 4, 2026.
+
 ## 1. Database migrations (SQL Editor → New query → paste → Run)
 
-Run each file in `supabase/migrations/` once, **in this order**. All of them are safe to run again.
+Apply migration files in filename order. The historical table below is not exhaustive; check the migration ledger before applying newer files to a hosted project.
 
 | # | File | Adds |
 |---|------|------|
@@ -27,6 +30,12 @@ Run each file in `supabase/migrations/` once, **in this order**. All of them are
 | 16 | `20261025i_public_job_and_company.sql` | Public job and company pages for shared links (signed-out visitors) |
 | 17 | `20261203_pipeline_and_messaging_guards.sql` | Forward-only pipeline moves and read-only messaging for terminal applications |
 | 18 | `20261203_notification_email_webhook.sql` | Deliver candidate status and interview notifications to the EmailJS Edge Function |
+| 19 | `20261204180200_job_skill_tags.sql` | Required and preferred skill tags on job postings; apply before deploying the updated API and frontend |
+| 20 | `20261204180300_durable_match_refresh.sql` | Persistent job-edit match refresh queue and service-role worker functions; apply before deploying the updated API |
+| 21 | `20261204180400_message_stage_guard_rls.sql` | Allow active application messages through the stage guard while retaining participant and terminal-stage checks |
+| 22 | `20261204180500_resume_version_read_policy.sql` | Let candidates download their own versioned PDF and recruiters read only the PDF shared with an application; verified on staging |
+| 23 | `20261204180600_candidate_education.sql` | Add the profile education column used by resume parsing and application reads |
+| 24 | `20261204180700_scored_job_search.sql` | Candidate-only score and unmet-requirement filtering before pagination; apply before using those AI filters |
 
 The `get_recommended_jobs` function and the base tables (`job_postings`, `candidate_profiles`,
 `employers`, `applications`) were created in the dashboard before these files existed.

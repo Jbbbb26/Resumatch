@@ -6,9 +6,12 @@ import { GoogleGenAI } from '@google/genai';
 import { analyzeJobsForCandidate, jobEmbeddingText } from './matchAnalysis.js';
 import { EXPERIENCE_LEVELS, JOB_CATEGORIES, SALARY_MAX_ALLOWED } from './src/data/jobOptions.js';
 import { validateJobFields, validateSalary } from './src/data/validation.js';
+import { normalizeSkillTags } from './src/data/jobSkills.js';
 import dns from 'node:dns';
 import { createLoginHandler } from './loginLimiter.js';
 import { createParseResumeHandler } from './resumeParser.js';
+import { createUpdateResumeDataHandler } from './resumeData.js';
+import { createMatchRefreshWorker } from './matchRefreshWorker.js';
 import { createSubmitApplicationHandler } from './submitApplication.js';
 import { paginationParams } from './src/data/pagination.js';
 
@@ -69,6 +72,7 @@ const requireUser = async (req, res, next) => {
 const requireRecruiter = (req, res, next) => req.user?.user_metadata?.role === 'recruiter'
   ? next() : res.status(403).json({ success: false, message: 'Only recruiter accounts can manage jobs.' });
 const JOB_FIELDS = ['title', 'location', 'work_type', 'employment_type', 'description', 'requirements'];
+const SKILL_FIELDS = ['required_skills', 'preferred_skills'];
 const HIRING_STATUSES = ['open', 'closed'];
 
 // Optional fields: send '' or null to clear them.
@@ -80,6 +84,12 @@ const pickJobFields = (body = {}) => {
   const job = {};
   for (const field of JOB_FIELDS) {
     if (typeof body[field] === 'string') job[field] = body[field].trim();
+  }
+  for (const field of SKILL_FIELDS) {
+    if (!(field in body)) continue;
+    const tags = normalizeSkillTags(body[field]);
+    if (!tags) return { job, error: `Invalid ${field.replace('_', ' ')}.` };
+    job[field] = tags;
   }
   for (const [field, allowed] of Object.entries(CHOICE_FIELDS)) {
     if (!(field in body)) continue;
@@ -103,8 +113,8 @@ const pickJobFields = (body = {}) => {
   return { job, error: null };
 };
 
-const embedJob = async ({ title, work_type, employment_type, description, requirements }) => {
-  const textToEmbed = jobEmbeddingText({ title, work_type, employment_type, description, requirements });
+const embedJob = async (job) => {
+  const textToEmbed = jobEmbeddingText(job);
   const embeddingResult = await ai.models.embedContent({
     model: 'gemini-embedding-2',
     contents: textToEmbed
@@ -281,8 +291,8 @@ app.put('/api/jobs/:id', requireUser, requireRecruiter, async (req, res) => {
     const merged = { ...existing, ...updates };
     const validationError = Object.values(validateJobFields(merged)).find(Boolean);
     if (validationError) return res.status(400).json({ success: false, message: validationError });
-    const textChanged = ['title', 'work_type', 'employment_type', 'description', 'requirements']
-      .some((field) => field in updates && updates[field] !== existing[field]);
+    const textChanged = ['title', 'work_type', 'employment_type', 'description', 'requirements', ...SKILL_FIELDS]
+      .some((field) => field in updates && JSON.stringify(updates[field]) !== JSON.stringify(existing[field]));
     if (textChanged) updates.job_embedding = await embedJob(merged);
 
     const { data, error } = await supabase
@@ -305,8 +315,8 @@ app.put('/api/jobs/:id', requireUser, requireRecruiter, async (req, res) => {
 // Read a candidate's PDF resume with Gemini. Failures return a reason and a
 // next step for the candidate (see resumeParser.js).
 const parseResume = createParseResumeHandler({ supabase, ai });
-app.post('/api/parse-resume', requireUser, parseResume);
 app.put('/api/resume', requireUser, express.raw({ type: 'application/pdf', limit: 10 * 1024 * 1024 }), parseResume);
+app.put('/api/resume-data', requireUser, createUpdateResumeDataHandler({ supabase, ai }));
 app.post('/api/applications', requireUser, createSubmitApplicationHandler({ supabase, ai }));
 
 // Per-requirement match analysis for the signed-in candidate (see matchAnalysis.js).
@@ -330,4 +340,9 @@ app.post('/api/match-analysis', requireUser, async (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, '0.0.0.0', () => console.log(`Backend AI Server running on port ${PORT}`));
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Backend AI Server running on port ${PORT}`);
+  if (process.env.MATCH_REFRESH_WORKER_ENABLED !== 'false') {
+    createMatchRefreshWorker({ supabase, ai }).start();
+  }
+});

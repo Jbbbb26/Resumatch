@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { PIPELINE_STAGES, availableNextStages, getPipelinePerson } from '../../../data/pipelineStages';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { CandidateDrawer } from '../pipeline/CandidateDrawer';
@@ -13,6 +14,7 @@ export function PositionApplicantsPanel({ job, applications, loading, error, ref
   const [rejectApplication, setRejectApplication] = useState(null);
   const [pendingId, setPendingId] = useState(null);
   const [menuFor, setMenuFor] = useState(null);
+  const [menuPosition, setMenuPosition] = useState(null);
   const { toggleRef, menuRef } = useDismissibleMenu(Boolean(menuFor), () => setMenuFor(null));
   const [pendingTransition, setPendingTransition] = useState(null);
   const heading = isDarkMode ? 'text-white' : 'text-slate-900';
@@ -22,6 +24,34 @@ export function PositionApplicantsPanel({ job, applications, loading, error, ref
   const jobApplications = useMemo(() => applications.filter((item) => item.job_id === job.id), [applications, job.id]);
   const visibleStages = stageFilter === 'all' ? PIPELINE_STAGES : PIPELINE_STAGES.filter((stage) => stage.id === stageFilter);
   const selectedApplication = jobApplications.find((item) => item.id === selectedApplicationId);
+
+  useEffect(() => {
+    if (!menuFor) return undefined;
+    const closeOnScroll = (event) => {
+      if (!menuRef.current?.contains(event.target)) setMenuFor(null);
+    };
+    const closeOnResize = () => setMenuFor(null);
+    window.addEventListener('scroll', closeOnScroll, true);
+    window.addEventListener('resize', closeOnResize);
+    return () => {
+      window.removeEventListener('scroll', closeOnScroll, true);
+      window.removeEventListener('resize', closeOnResize);
+    };
+  }, [menuFor, menuRef]);
+
+  const toggleStageMenu = (event, application) => {
+    if (menuFor === application.id) { setMenuFor(null); return; }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const menuHeight = Math.min(availableNextStages(application).length * 30 + 8, window.innerHeight - 16);
+    const menuWidth = 144;
+    const openAbove = window.innerHeight - rect.bottom - 8 < menuHeight && rect.top - 8 > window.innerHeight - rect.bottom - 8;
+    setMenuPosition({
+      top: openAbove ? Math.max(8, rect.top - menuHeight - 4) : Math.min(rect.bottom + 4, window.innerHeight - menuHeight - 8),
+      left: Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)),
+      maxHeight: menuHeight,
+    });
+    setMenuFor(application.id);
+  };
 
   const move = (application, stage) => {
     setMenuFor(null);
@@ -121,16 +151,17 @@ export function PositionApplicantsPanel({ job, applications, loading, error, ref
                                 {availableNextStages(application).length > 0 && <button type="button" disabled={pendingId === application.id}
                                   ref={menuFor === application.id ? toggleRef : null}
                                   aria-label={`Change ${person.name}'s stage`} aria-expanded={menuFor === application.id}
-                                  onClick={() => setMenuFor(menuFor === application.id ? null : application.id)}
+                                  onClick={(event) => toggleStageMenu(event, application)}
                                   className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${border} ${heading}`}>⋮</button>}
                               </div>
-                              {menuFor === application.id && <div ref={menuRef} role="menu" aria-label={`Move ${person.name} to stage`}
-                                className={`absolute right-3 top-12 z-20 min-w-36 rounded-xl border p-1 shadow-xl ${isDarkMode ? 'border-white/10 bg-[#0d1622]' : 'border-slate-200 bg-white'}`}>
+                              {menuFor === application.id && menuPosition && createPortal(<div ref={menuRef} role="menu" aria-label={`Move ${person.name} to stage`}
+                                style={menuPosition}
+                                className={`fixed z-[110] min-w-36 overflow-y-auto rounded-xl border p-1 shadow-xl ${isDarkMode ? 'border-white/10 bg-[#0d1622]' : 'border-slate-200 bg-white'}`}>
                                 {availableNextStages(application).map((option) => <button key={option.id} type="button" role="menuitem"
                                   onClick={() => move(application, option.id)} className={`block w-full rounded-lg px-2 py-1.5 text-left text-xs font-semibold ${isDarkMode ? 'text-slate-200 hover:bg-white/10' : 'text-slate-700 hover:bg-slate-100'}`}>
                                   {option.label}
                                 </button>)}
-                              </div>}
+                              </div>, document.body)}
                             </li>
                           );
                         })}

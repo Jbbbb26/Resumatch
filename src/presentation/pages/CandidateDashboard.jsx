@@ -5,7 +5,9 @@ import { TopHeader } from "../components/TopHeader";
 import { ShareButton, jobShareUrl } from "../components/ShareButton";
 import { FilterModal, DEFAULT_JOB_FILTERS, countActiveFilters, jobMatchesFilters } from "../components/FilterModal";
 import { formatSalary } from "../../data/jobOptions";
+import { finalMatchScoreOf, RECOMMENDATION_MIN_SCORE, selectStrongRecommendations } from '../../data/recommendations.js';
 import { ApplicationsModal } from "../components/ApplicationsModal";
+import { JobSkillTags } from '../components/JobSkillTags';
 import { ApplicationDetailModal } from "../components/ApplicationDetailModal";
 import { ProfileModal } from "../components/ProfileModal";
 import { supabase } from "../../../supabaseClient.js";
@@ -32,11 +34,7 @@ const profileCompletion = (profile) => profile ? Math.round((profileFields.filte
 const jobText = (job) => [job.title, job.company_name, jobTextOnly(job.description), jobTextOnly(job.requirements), job.location, job.work_type, job.employment_type].filter(Boolean).join(" ").toLowerCase();
 
 const formatShortDate = (value) => (value ? new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '');
-const matchScoreOf = (job) => {
-  const raw = job.match_score ?? job.matchScore ?? job.match;
-  const score = Number(raw);
-  return raw != null && Number.isFinite(score) && score >= 0 ? Math.round(score) : null;
-};
+const matchScoreOf = finalMatchScoreOf;
 
 const JOB_SORTS = [
   { value: 'match', label: 'Best match' },
@@ -77,12 +75,25 @@ function JobSkeleton({ isDarkMode }) {
 }
 
 /* ------------------------------------------------------------------ Left column: JobStreet-inspired job cards */
-function JobListItem({ job, isSelected, isApplied, isSaved, isSaving, onSelect, onToggleSave, logoUrl, isDarkMode }) {
+function JobListItem({ job, isSelected, isApplied, canQuickApply, isSaved, isSaving, onSelect, onQuickApply, onToggleSave, onVisible, logoUrl, isDarkMode }) {
+  const cardRef = useRef(null);
   const company = job.company_name || 'Company';
   const initials = company.split(/\s+/).filter(Boolean).slice(0, 2).map((word) => word[0]).join('').toUpperCase() || '?';
   const score = matchScoreOf(job);
   const isClosed = (job.hiring_status || 'open') === 'closed';
   const briefDetails = jobTextOnly(job.description || job.requirements).replace(/\s+/g, ' ').trim();
+
+  useEffect(() => {
+    if (!onVisible || score !== null || job.matchPending || job.matchError) return undefined;
+    const card = cardRef.current;
+    if (!card) return undefined;
+    if (!('IntersectionObserver' in window)) { onVisible(job.id); return undefined; }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { observer.disconnect(); onVisible(job.id); }
+    }, { rootMargin: '160px' });
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [job.id, job.matchError, job.matchPending, onVisible, score]);
 
   const selectedStyle = isDarkMode
     ? 'border-[#ea6036] bg-[#162232] shadow-lg ring-1 ring-[#ea6036]/40'
@@ -93,21 +104,31 @@ function JobListItem({ job, isSelected, isApplied, isSaved, isSaving, onSelect, 
   const chip = isDarkMode ? 'bg-white/10 text-slate-300' : 'bg-slate-100 text-slate-600';
 
   return (
-    <article className={`group relative flex min-h-[350px] flex-col overflow-hidden rounded-2xl border transition-all duration-200 ease-out hover:-translate-y-1 hover:shadow-xl hover:shadow-[#1B2A5C]/10 hover:ring-1 hover:ring-[#ea6036]/35 motion-reduce:transform-none ${isSelected ? selectedStyle : idleStyle}`}>
+    <article ref={cardRef} className={`group relative flex flex-col overflow-hidden rounded-2xl border transition-all duration-200 ease-out hover:-translate-y-1 hover:shadow-xl hover:shadow-[#1B2A5C]/10 hover:ring-1 hover:ring-[#ea6036]/35 motion-reduce:transform-none ${isSelected ? selectedStyle : idleStyle}`}>
       <button
         type="button"
         onClick={() => onSelect(job.id)}
         aria-current={isSelected ? 'true' : undefined}
         aria-label={`View details for ${job.title} at ${company}`}
-        className="flex w-full flex-1 flex-col p-4 pb-14 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#ea6036] sm:p-5 sm:pb-14"
+        className="block w-full p-4 pb-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#ea6036] sm:p-5 sm:pb-2"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <h3 className={`line-clamp-2 min-h-11 text-base font-bold leading-snug ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{job.title}</h3>
+            <h3 className={`line-clamp-2 text-base font-bold leading-snug ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{job.title}</h3>
             <p className={`mt-1 truncate text-sm ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>{company}</p>
             {score !== null && (
               <span className={`mt-2 inline-flex rounded-md px-2 py-1 text-[11px] font-semibold ${isDarkMode ? 'bg-[#4fa784]/15 text-[#75c5a3]' : 'bg-emerald-50 text-emerald-700'}`}>
                 {score}% match
+              </span>
+            )}
+            {score === null && job.matchPending && (
+              <span className={`mt-2 inline-flex rounded-md px-2 py-1 text-[11px] font-semibold ${isDarkMode ? 'bg-white/10 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>
+                Calculating match…
+              </span>
+            )}
+            {score === null && job.matchError && !job.matchPending && (
+              <span className={`mt-2 inline-flex rounded-md px-2 py-1 text-[11px] font-semibold ${isDarkMode ? 'bg-white/10 text-slate-300' : 'bg-slate-100 text-slate-600'}`}>
+                Match unavailable
               </span>
             )}
           </div>
@@ -127,14 +148,12 @@ function JobListItem({ job, isSelected, isApplied, isSaved, isSaving, onSelect, 
           </div>
         </div>
 
-        <div className="mt-3 flex min-h-14 flex-wrap content-start items-center gap-1.5">
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
           {job.employment_type && <span className={`rounded-md px-2 py-1 text-[10px] font-semibold ${chip}`}>{job.employment_type}</span>}
           {job.work_type && <span className={`rounded-md px-2 py-1 text-[10px] font-semibold ${chip}`}>{job.work_type}</span>}
           {job.experience_level && <span className={`rounded-md px-2 py-1 text-[10px] font-semibold ${chip}`}>{job.experience_level}</span>}
           {formatSalary(job) && <span className={`rounded-md px-2 py-1 text-[10px] font-semibold ${isDarkMode ? 'bg-[#3c8eec]/15 text-[#8bbcf5]' : 'bg-blue-50 text-blue-700'}`}>{formatSalary(job)}</span>}
-          {isApplied && <span className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white">Applied</span>}
           {isClosed && <span className="rounded-md bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-600">Not hiring</span>}
-          {job.qualification_mismatch && <span className="rounded-md bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-600">Nursing qualifications not found</span>}
           {isSaved && <span className={`rounded-md px-2 py-1 text-[10px] font-semibold ${isDarkMode ? 'bg-[#ea6036]/20 text-[#ff8a5c]' : 'bg-orange-50 text-[#ea6036]'}`}>Saved</span>}
         </div>
 
@@ -143,35 +162,46 @@ function JobListItem({ job, isSelected, isApplied, isSaved, isSaving, onSelect, 
           <span>{job.location || 'Location not specified'}</span>
         </p>
 
-        <p className={`mt-3 line-clamp-3 min-h-[52px] text-xs leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+        <p className={`mt-3 line-clamp-3 break-words text-xs leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
           {briefDetails || 'No description provided.'}
         </p>
 
         {job.created_at && (
-          <p className={`mt-auto pt-4 text-[11px] ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
+          <p className={`mt-3 text-[11px] ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
             Posted {formatShortDate(job.created_at)}
           </p>
         )}
       </button>
 
       {/* Separate buttons so sharing or saving doesn't open the job details. */}
-      <div className="absolute bottom-3 right-14 z-10">
-        <ShareButton variant="icon" url={jobShareUrl(job.id)} title={`${job.title} at ${job.company_name}`}
-          text={`Check out this job on ResuMatch: ${job.title} at ${job.company_name}`} isDarkMode={isDarkMode} />
+      <div className="flex items-center gap-1 px-3 pb-3 sm:px-5 sm:pb-4">
+        {isApplied && (
+          <span className="mr-auto rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white">Applied</span>
+        )}
+        {canQuickApply && (
+          <button type="button" onClick={() => onQuickApply(job.id)}
+            className="mr-auto rounded-xl bg-[#ea6036] px-3 py-2 text-xs font-bold text-white hover:bg-[#d8552e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ea6036]">
+            Quick apply
+          </button>
+        )}
+        <div className="ml-auto">
+          <ShareButton variant="icon" url={jobShareUrl(job.id)} title={`${job.title} at ${job.company_name}`}
+            text={`Check out this job on ResuMatch: ${job.title} at ${job.company_name}`} isDarkMode={isDarkMode} />
+        </div>
+        <button
+          type="button"
+          disabled={isSaving}
+          onClick={() => onToggleSave(job)}
+          aria-label={isSaved ? `Remove ${job.title} from saved jobs` : `Save ${job.title}`}
+          aria-pressed={isSaved}
+          title={isSaved ? 'Remove from saved jobs' : 'Save job'}
+          className={`rounded-xl p-2.5 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#ea6036] disabled:cursor-wait disabled:opacity-50 ${isSaved ? 'text-[#ea6036]' : isDarkMode ? 'text-slate-300 hover:bg-white/10' : 'text-slate-500 hover:bg-slate-100'}`}
+        >
+          <svg className="h-5 w-5" viewBox="0 0 24 24" fill={isSaved ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6 4.75A1.75 1.75 0 0 1 7.75 3h8.5A1.75 1.75 0 0 1 18 4.75V21l-6-4-6 4V4.75Z" />
+          </svg>
+        </button>
       </div>
-      <button
-        type="button"
-        disabled={isSaving}
-        onClick={() => onToggleSave(job)}
-        aria-label={isSaved ? `Remove ${job.title} from saved jobs` : `Save ${job.title}`}
-        aria-pressed={isSaved}
-        title={isSaved ? 'Remove from saved jobs' : 'Save job'}
-        className={`absolute bottom-3 right-3 z-10 rounded-xl p-2.5 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#ea6036] disabled:cursor-wait disabled:opacity-50 ${isSaved ? 'text-[#ea6036]' : isDarkMode ? 'text-slate-300 hover:bg-white/10' : 'text-slate-500 hover:bg-slate-100'}`}
-      >
-        <svg className="h-5 w-5" viewBox="0 0 24 24" fill={isSaved ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M6 4.75A1.75 1.75 0 0 1 7.75 3h8.5A1.75 1.75 0 0 1 18 4.75V21l-6-4-6 4V4.75Z" />
-        </svg>
-      </button>
     </article>
   );
 }
@@ -231,9 +261,9 @@ function SavedJobCard({ saved, job, company, logoUrl, isDarkMode, isSaving, onOp
 
 /* JobStreet-inspired detail modal. Uses real job fields and existing application workflow. */
 function JobDetailsModal({ job, profile, userId, application, isDarkMode, logoUrl, companyInfo, isSaved, isSaving,
-  savedError, onToggleSave, onClose, onApplied, onApplySuccess, onEditProfile, onViewApplication, isAnalysing = false }) {
+  savedError, onToggleSave, onClose, onApplied, onApplySuccess, onEditProfile, onViewApplication, startWithApply = false, isAnalysing = false }) {
   const closeButtonRef = useRef(null);
-  const [isApplicationOpen, setApplicationOpen] = useState(false);
+  const [isApplicationOpen, setApplicationOpen] = useState(startWithApply);
   const [submittedApplication, setSubmittedApplication] = useState(null);
   const company = job.company_name || 'Company name not provided';
   const initials = company.split(/\s+/).filter(Boolean).slice(0, 2).map((name) => name[0]).join('').toUpperCase();
@@ -421,6 +451,7 @@ function JobDetailsModal({ job, profile, userId, application, isDarkMode, logoUr
               <JobDescription text={job.requirements} label="" collapsed={false} isDarkMode={isDarkMode} />
             </section>
           )}
+          <JobSkillTags job={job} isDarkMode={isDarkMode} />
           <AttachmentList attachments={attachments} isLoading={attachmentsLoading} error={attachmentsError}
             isDarkMode={isDarkMode} onDownload={downloadAttachment} />
 
@@ -454,7 +485,7 @@ function JobDetailsModal({ job, profile, userId, application, isDarkMode, logoUr
         </div>
       </div>
       {isApplicationOpen && (
-        <ApplicationFormModal job={job} profile={profile} isDarkMode={isDarkMode}
+        <ApplicationFormModal job={job} isDarkMode={isDarkMode}
           isSubmitting={isSubmitting} submitError={applyError} onSubmit={apply}
           onClose={() => setApplicationOpen(false)}
           onEditProfile={() => { setApplicationOpen(false); onClose(); onEditProfile?.(); }} />
@@ -501,6 +532,7 @@ export default function CandidateDashboard() {
   const [isApplicationsOpen, setApplicationsOpen] = useState(false);
   const [successToast, setSuccessToast] = useState('');
   const [selectedJobId, setSelectedJobId] = useState(null);
+  const [quickApplyJobId, setQuickApplyJobId] = useState(null);
   const previousFocusRef = useRef(null);
   useEffect(() => {
     const timer = window.setTimeout(() => setSearchTerms({ title: titleQuery, location: locationQuery }), 250);
@@ -510,8 +542,9 @@ export default function CandidateDashboard() {
     isMatching: recommendationsLoading,
     error: recommendationLoadError, matchingError: recommendationsError, refetch: reloadRecommendations } = useJobs(user?.id, Boolean(user?.id));
   const { jobs: allJobs, setJobs: setAllJobs, isLoading: allJobsLoading, isLoadingMore: loadingMoreJobs,
-    hasMore: hasMoreJobs, error: allJobsError, loadMore: loadMoreJobs, refetch: reloadAllJobs } = usePagedJobs(Boolean(user?.id), {
-    keyword: searchTerms.title, location: searchTerms.location, filters: jobFilters, sort: jobSort,
+    hasMore: hasMoreJobs, error: allJobsError, loadMore: loadMoreJobs, refetch: reloadAllJobs,
+    requestMatch: requestPagedMatch } = usePagedJobs(Boolean(user?.id), {
+    candidateId: user?.id, keyword: searchTerms.title, location: searchTerms.location, filters: jobFilters, sort: jobSort,
   });
   const jobs = useMemo(() => [...new Map([...allJobs, ...recommendationPool].map((job) => [job.id, job])).values()], [allJobs, recommendationPool]);
   const visibleJobIds = jobs.map((job) => job.id).sort().join(',');
@@ -816,14 +849,10 @@ export default function CandidateDashboard() {
     if (result.success) navigate("/login");
   };
 
-  // Only jobs returned with a usable recommendation score may enter Recommended.
-  // Crucially, exclude explicit qualification mismatches BEFORE listing them,
-  // rather than relying on a 0% badge. Unknown eligibility isn't a rejection;
-  // these jobs remain discoverable through All jobs.
+  // A vector search supplies candidates; the final 85/15 score decides which are strong matches.
   const recommendedJobs = useMemo(() => recommendationPool.filter((job) =>
-    job.qualification_mismatch !== true &&
     matchScoreOf(job) !== null &&
-    matchScoreOf(job) > 0
+    matchScoreOf(job) >= RECOMMENDATION_MIN_SCORE
   ), [recommendationPool]);
 
   const filteredJobs = useMemo(() => {
@@ -837,9 +866,13 @@ export default function CandidateDashboard() {
     );
   }, [allJobs, recommendedJobs, jobView, titleQuery, locationQuery, jobFilters]);
   const sortedJobs = useMemo(
-    () => [...filteredJobs].sort(JOB_COMPARATORS[jobSort] || JOB_COMPARATORS.match),
-    [filteredJobs, jobSort],
+    () => (jobView === 'recommended' ? selectStrongRecommendations(filteredJobs) : [...filteredJobs])
+      .sort(JOB_COMPARATORS[jobSort] || JOB_COMPARATORS.match),
+    [filteredJobs, jobSort, jobView],
   );
+  const highestVisibleMatch = jobView === 'recommended' && filteredJobs.length
+    ? Math.max(...filteredJobs.map((job) => matchScoreOf(job) ?? 0))
+    : null;
   const visibleSavedJobs = savedJobs.filter((saved) => saved.job_postings
     && !saved.job_postings.is_archived
     && (saved.job_postings.hiring_status || 'open') === 'open');
@@ -854,7 +887,7 @@ export default function CandidateDashboard() {
   // Analyse the opened job on demand so every job can show a score.
   useEffect(() => {
     const job = selectedJob;
-    if (!job || job.matchAnalysis || job.matchAnalysisError || job.qualification_mismatch) return;
+    if (!job || job.matchAnalysis || job.matchAnalysisError) return;
     if (analysisInFlightRef.current.has(job.id)) return;
     analysisInFlightRef.current.add(job.id);
     setAnalysingJobId(job.id);
@@ -874,12 +907,13 @@ export default function CandidateDashboard() {
     });
   }, [selectedJob, setJobs]);
 
-  const selectJob = async (jobId) => {
+  const selectJob = async (jobId, { quickApply = false } = {}) => {
     previousFocusRef.current = document.activeElement;
+    setQuickApplyJobId(quickApply ? jobId : null);
     if (jobs.some((job) => job.id === jobId)) {
       setExternalSelectedJob(null);
       setSelectedJobId(jobId);
-      return;
+      return true;
     }
     setSavedError('');
     try {
@@ -893,12 +927,16 @@ export default function CandidateDashboard() {
       }
       setExternalSelectedJob({ ...data, company_name: employerName || 'Company name not provided', match: null });
       setSelectedJobId(jobId);
+      return true;
     } catch (error) {
+      setQuickApplyJobId(null);
       setSavedError(error.message || 'Unable to open this saved job.');
+      return false;
     }
   };
   const closeJobModal = () => {
     setSelectedJobId(null);
+    setQuickApplyJobId(null);
     setExternalSelectedJob(null);
     requestAnimationFrame(() => previousFocusRef.current?.focus?.());
   };
@@ -980,6 +1018,11 @@ export default function CandidateDashboard() {
               <h2 className={`text-xl font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                 {jobView === 'recommended' ? 'Recommended' : 'All jobs'}
               </h2>
+              {highestVisibleMatch !== null && !jobsLoading && !recommendationsLoading && !jobsError && (
+                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${isDarkMode ? 'bg-[#4fa784]/15 text-[#75c5a3]' : 'bg-emerald-50 text-emerald-700'}`}>
+                  Best match {highestVisibleMatch}%
+                </span>
+              )}
               {!jobsError && (jobsLoading || (jobView === 'recommended' && recommendationsLoading)) &&
                 <span aria-live="polite" className={`text-xs ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
                   {jobsLoading ? 'Loading jobs' : 'Finding matches'}
@@ -1038,7 +1081,7 @@ export default function CandidateDashboard() {
                 {activeFilterCount > 0 ? (
                   <>No jobs match your filters. <button type="button" onClick={() => setJobFilters(DEFAULT_JOB_FILTERS)} className="font-semibold text-[#ea6036] hover:underline">Clear filters</button></>
                 ) : jobView === 'recommended'
-                  ? 'No recommended matches found. Update your resume/profile to improve matching, or switch to All jobs to browse every listing.'
+                  ? `No strong matches yet (at least ${RECOMMENDATION_MIN_SCORE}% needed). Update your profile or browse All jobs.`
                   : hasMoreJobs ? 'No jobs on this page match your filters. Load more to keep browsing.' : 'No jobs match your search right now.'}
               </p>
             ) : (
@@ -1046,10 +1089,20 @@ export default function CandidateDashboard() {
                 {sortedJobs.map((job) => (
                   <JobListItem key={job.id} job={job} isSelected={job.id === selectedJobId}
                     isApplied={Boolean(applicationForJob(job.id) && !['Withdrawn', 'Rejected'].includes(applicationForJob(job.id).status))}
+                    canQuickApply={(() => {
+                      if (job.is_archived || (job.hiring_status || 'open') !== 'open') return false;
+                      const prior = applicationForJob(job.id);
+                      if (!prior || prior.status === 'Withdrawn') return true;
+                      if (prior.status !== 'Rejected') return false;
+                      const rejectedAt = Date.parse(prior.statusUpdatedAt || prior.appliedAt);
+                      return Number.isFinite(rejectedAt) && Date.now() - rejectedAt >= 30 * 86400000;
+                    })()}
                     isSaved={savedJobs.some((saved) => saved.job_posting_id === job.id)}
                     isSaving={savingJobIds.includes(job.id)}
                     logoUrl={companyLogos[job.recruiter_id] || null}
-                    onSelect={selectJob} onToggleSave={toggleSavedJob} isDarkMode={isDarkMode} />
+                    onSelect={selectJob} onQuickApply={(jobId) => selectJob(jobId, { quickApply: true })}
+                    onVisible={jobView === 'all' ? requestPagedMatch : undefined}
+                    onToggleSave={toggleSavedJob} isDarkMode={isDarkMode} />
                 ))}
               </div>
             )}
@@ -1120,6 +1173,7 @@ export default function CandidateDashboard() {
 
       {selectedJob && (
         <JobDetailsModal key={selectedJob.id} job={selectedJob} profile={profile} userId={user.id}
+          startWithApply={quickApplyJobId === selectedJob.id}
           application={applicationForJob(selectedJob.id)}
           logoUrl={companyLogos[selectedJob.recruiter_id] || null}
           companyInfo={companyDetails[selectedJob.recruiter_id] || null} isDarkMode={isDarkMode}
@@ -1157,12 +1211,21 @@ export default function CandidateDashboard() {
           isDarkMode={isDarkMode}
           onChanged={() => loadApplications(user.id, { force: true })}
           onClose={() => setDetailApplicationId(null)}
+          onViewJob={async (jobId) => {
+            const opened = await selectJob(jobId);
+            if (opened) {
+              setDetailApplicationId(null);
+              setApplicationsOpen(false);
+            }
+            return opened;
+          }}
         />
       )}
       {isFilterModalOpen && <FilterModal onClose={() => setFilterModalOpen(false)} isDarkMode={isDarkMode} value={jobFilters} onApply={setJobFilters} />}
       {isProfileModalOpen && (
         <ProfileModal
           user={user}
+          onProfileChanged={() => { reloadRecommendations(); reloadAllJobs(); }}
           onClose={async () => {
             setProfileModalOpen(false);
             if (!user?.id) return;

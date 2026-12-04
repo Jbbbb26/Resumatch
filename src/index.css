@@ -54,7 +54,21 @@ html.dark body {
 .job-rich-editor .ql-toolbar .ql-picker.ql-size .ql-picker-label::before,
 .job-rich-editor .ql-toolbar .ql-picker.ql-size .ql-picker-item::before { content: attr(data-value); }
 .job-rich-editor .ql-toolbar .ql-picker.ql-size .ql-picker-label:not([data-value])::before { content: 'Size'; }
-.job-rich-text.ql-editor { padding: 0; font-size: 14px; line-height: 1.65; }
+.job-rich-text.ql-editor {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.job-rich-text.ql-editor * {
+  box-sizing: border-box;
+  max-width: 100% !important;
+  white-space: inherit !important;
+  overflow-wrap: anywhere;
+}
 .job-rich-text.ql-editor h1, .job-rich-text.ql-editor h2, .job-rich-text.ql-editor h3 { font-weight: 700; }
 .job-rich-text.ql-editor a { color: #ea6036; text-decoration: underline; }
 /* Edge adds its own reveal control to password inputs. */

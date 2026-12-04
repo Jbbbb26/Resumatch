@@ -6,6 +6,7 @@ import { useJob } from '../../hooks/useJobs';
 import { useJobAttachments } from '../../hooks/useJobAttachments';
 import { useApplyToJob } from '../../hooks/useApplyToJob';
 import { useSavedJob } from '../../hooks/useSavedJob';
+import { JobSkillTags } from '../components/JobSkillTags';
 import { TopHeader } from '../components/TopHeader';
 import { ApplicationFormModal } from '../components/ApplicationFormModal';
 import { AttachmentList } from '../components/AttachmentList';
@@ -258,6 +259,7 @@ export default function JobDetailsPage() {
           <div className="space-y-7 py-6">
             <JobDescription text={job.description} isDarkMode={isDarkMode} collapsed={false} />
             <JobDescription text={job.requirements} isDarkMode={isDarkMode} label="Requirements" collapsed={false} />
+            <JobSkillTags job={job} isDarkMode={isDarkMode} />
             {isCandidate && (
               <>
                 <KeywordChips job={job} profile={profile} isDarkMode={isDarkMode} />
@@ -314,7 +316,7 @@ export default function JobDetailsPage() {
         </article>
       </main>
       {prompt && <SignInPrompt title={prompt.title} message={prompt.message} isDarkMode={isDarkMode} onClose={() => setPrompt(null)} />}
-      {isApplicationOpen && isCandidate && <ApplicationFormModal job={job} profile={profile} isDarkMode={isDarkMode} isSubmitting={isSubmitting} submitError={applyError} onSubmit={apply} onClose={() => setApplicationOpen(false)} />}
+      {isApplicationOpen && isCandidate && <ApplicationFormModal job={job} isDarkMode={isDarkMode} isSubmitting={isSubmitting} submitError={applyError} onSubmit={apply} onClose={() => setApplicationOpen(false)} />}
     </div>
   );
 }

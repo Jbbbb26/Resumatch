@@ -51,6 +51,7 @@ export default function Login() {
   const [activeRole, setActiveRole] = useState('job_seeker');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [fieldErrors, setFieldErrors] = useState({});
@@ -376,12 +377,21 @@ export default function Login() {
 
             <div className="space-y-1">
               <div className="flex justify-between items-center">
-                <label className="text-sm font-medium text-slate-700">Password</label>
+                <label htmlFor="login-password" className="text-sm font-medium text-slate-700">Password</label>
                 <button type="button" onClick={() => setIsForgotModalOpen(true)} className="text-xs text-indigo-600 hover:text-indigo-700 font-medium">
                   Forgot password?
                 </button>
               </div>
-              <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setFieldErrors((current) => ({ ...current, password: '' })); }} required aria-invalid={Boolean(fieldErrors.password)} placeholder="Enter your password" className="w-full border border-slate-300 rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <div className="relative">
+                <input id="login-password" type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => { setPassword(e.target.value); setFieldErrors((current) => ({ ...current, password: '' })); }} required autoComplete="current-password" aria-invalid={Boolean(fieldErrors.password)} placeholder="Enter your password" className="password-input w-full border border-slate-300 rounded-lg px-4 pr-12 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                <button type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-lg text-slate-500 hover:text-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500">
+                  {showPassword ? (
+                    <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 3l18 18M10.58 10.59a2 2 0 002.83 2.82M9.88 5.21A10.98 10.98 0 0112 5c4.48 0 8.27 2.94 9.54 7a10.97 10.97 0 01-3.12 4.73M6.61 6.61A10.96 10.96 0 002.46 12C3.73 16.06 7.52 19 12 19c1.12 0 2.2-.18 3.2-.51" /></svg>
+                  ) : (
+                    <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M2.46 12C3.73 7.94 7.52 5 12 5s8.27 2.94 9.54 7c-1.27 4.06-5.06 7-9.54 7S3.73 16.06 2.46 12z" /></svg>
+                  )}
+                </button>
+              </div>
               {fieldErrors.password && <p role="alert" className="text-xs text-red-600">{fieldErrors.password}</p>}
             </div>
 

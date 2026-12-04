@@ -19,14 +19,21 @@ import { jobTextOnly } from '../../data/services/jobText';
 import { MatchAnalysis } from '../components/MatchAnalysis';
 import { EXPERIENCE_LEVELS, JOB_CATEGORIES } from '../../data/jobOptions';
 import { validateJobFields } from '../../data/validation';
+import { getApplicationMatchSnapshot } from '../../data/applicationMatchSnapshot';
 
 // The map library is only downloaded when a recruiter opens Applicant Locations.
 const LocationAnalyticsPage = lazy(() => import('./LocationAnalyticsPage'));
 
 const emptyJobForm = {
   title: '', location: '', work_type: 'Remote', employment_type: 'Full-time', description: '', requirements: '',
+  required_skills: '', preferred_skills: '',
   experience_level: '', job_category: '', salary_min: '', salary_max: '',
 };
+const parseSkillInput = (value) => String(value || '').split(',').map((tag) => tag.trim()).filter(Boolean);
+const jobWithSkillTags = (form) => ({ ...form,
+  required_skills: parseSkillInput(form.required_skills),
+  preferred_skills: parseSkillInput(form.preferred_skills),
+});
 
 // Character limits for long text fields (adjust to taste)
 const JOB_TEXT_LIMITS = {
@@ -106,7 +113,7 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
   const handleSubmit = async (event) => {
     event.preventDefault();
     if (submitPending.current) return;
-    const errors = validateJobFields(form);
+    const errors = validateJobFields(jobWithSkillTags(form));
     setFieldErrors(errors);
     if (Object.values(errors).some(Boolean)) return;
     if (attachmentState.isLoading || attachmentState.validationErrors.length) return;
@@ -207,6 +214,18 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
               isDarkMode={isDarkMode}
             />
             {fieldErrors.requirements && <p className="text-xs text-red-500">{fieldErrors.requirements}</p>}
+            {[
+              ['required_skills', 'Required skills', 'React, TypeScript, SQL'],
+              ['preferred_skills', 'Preferred skills', 'AWS, Docker'],
+            ].map(([field, label, placeholder]) => (
+              <label key={field} className="flex flex-col gap-1.5 md:col-span-2">
+                <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>{label}</span>
+                <input value={form[field] || ''} onChange={(event) => updateField(field, event.target.value)} placeholder={placeholder} aria-label={label} className={`rounded-xl border px-4 py-3 text-sm outline-none ${inputBg}`} />
+                <span className={`text-xs ${labelColor}`}>Separate skills with commas.</span>
+                <span className="flex flex-wrap gap-1.5">{parseSkillInput(form[field]).map((tag) => <span key={tag} className="rounded-full bg-[#ea6036]/15 px-2 py-0.5 text-xs text-[#ea6036]">{tag}</span>)}</span>
+              </label>
+            ))}
+            {fieldErrors.skills && <p role="alert" className="text-xs text-red-500 md:col-span-2">{fieldErrors.skills}</p>}
             <FileUploadField
               files={attachmentState.files}
               attachments={attachmentState.attachments}
@@ -248,8 +267,6 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
   const [error, setError] = useState('');
   const [previewCandidate, setPreviewCandidate] = useState(null);
   const [expandedApplicationId, setExpandedApplicationId] = useState(null);
-  // Per-requirement match breakdown (job_match_analysis), keyed by candidate_id.
-  const [analysisByCandidate, setAnalysisByCandidate] = useState({});
   const [withdrawnCount, setWithdrawnCount] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -283,25 +300,6 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
       setIsLoading(false);
       setLoadingMore(false);
 
-      const candidateIds = [...new Set((data || []).map((app) => app.candidate_id).filter(Boolean))];
-      if (queryError || !candidateIds.length) return;
-      const { data: analyses, error: analysisError } = await supabase
-        .from('job_match_analysis')
-        .select('candidate_id, score, coverage, overall_similarity, requirements, computed_at')
-        .eq('job_id', job.id)
-        .in('candidate_id', candidateIds);
-      if (cancelled) return;
-      if (analysisError) {
-        console.error('Match analysis load error:', analysisError.message);
-        return;
-      }
-      setAnalysisByCandidate((current) => ({ ...current, ...Object.fromEntries((analyses || []).map((row) => [row.candidate_id, {
-        score: row.score,
-        coverage: row.coverage,
-        overallSimilarity: row.overall_similarity,
-        requirements: row.requirements || [],
-        computedAt: row.computed_at,
-      }])) }));
     };
     load();
     loadMoreRef.current = load;
@@ -320,7 +318,7 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
               <div className={`mb-1 text-xs font-semibold uppercase tracking-wider ${isDarkMode ? 'text-[#4fa784]' : 'text-emerald-600'}`}>Applications</div>
               <h2 className={`text-2xl font-serif font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{job.title}</h2>
               <p className={`mt-1 text-sm ${muted}`}>
-                {isLoading ? 'Loading applicants...' : `${totalCount} ${totalCount === 1 ? 'candidate' : 'candidates'}, ranked by match score${withdrawnCount ? ` · ${withdrawnCount} withdrew` : ''}`}
+                {isLoading ? 'Loading applicants...' : `${totalCount} ${totalCount === 1 ? 'candidate' : 'candidates'}, ranked by score at application${withdrawnCount ? ` · ${withdrawnCount} withdrew` : ''}`}
               </p>
             </div>
             <CloseButton onClick={onClose} isDarkMode={isDarkMode} />
@@ -339,8 +337,8 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                 {applications.map((app) => {
                   const person = candidateDisplay(app);
                   const score = app.match_score ? Math.round(app.match_score) : 0;
-                  const analysis = analysisByCandidate[app.candidate_id] || null;
-                  const canExpand = Boolean(app.applicant_details || analysis);
+                  const analysis = getApplicationMatchSnapshot(app);
+                  const canExpand = Boolean(app.applicant_details);
                   return (
                     <li key={app.id} className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4 ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-slate-50'}`}>
                       <div className="flex min-w-0 items-center gap-3">
@@ -383,25 +381,15 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                       </div>
                       {expandedApplicationId === app.id && (
                         <section className={`basis-full rounded-xl border p-4 ${isDarkMode ? 'border-white/10 bg-[#0a121c]' : 'border-slate-200 bg-white'}`} aria-label={`Match score breakdown for ${person.name}`}>
-                          {analysis ? (
-                            <>
-                              <MatchAnalysis
-                                job={{ id: `app-${app.id}`, matchAnalysis: analysis }}
-                                audience="recruiter"
-                                title={`Why ${score}%?`}
-                                isDarkMode={isDarkMode}
-                              />
-                              {analysis.score !== score && (
-                                <p className={`mt-3 text-xs ${muted}`}>
-                                  The saved score ({score}%) was calculated when they applied. Based on their current resume and this job's current text, it would be {analysis.score}%.
-                                </p>
-                              )}
-                            </>
-                          ) : (
-                            <p className={`text-xs ${muted}`}>
-                              <strong>Why {score}%?</strong> No requirement-by-requirement breakdown is stored for this application. It was probably submitted before match analysis was added, so the score came from the older keyword-based formula.
-                            </p>
-                          )}
+                          <MatchAnalysis
+                            job={{ id: `app-${app.id}`, matchAnalysis: analysis,
+                              matchAnalysisError: analysis ? '' : 'The requirement breakdown was not saved when this application was submitted. The counts are unavailable; its score and submitted resume remain unchanged.' }}
+                            audience="recruiter"
+                            candidateSkills={app.applicant_details?.skills}
+                            title={`Why ${score}%?`}
+                            isDarkMode={isDarkMode}
+                            showUnavailableCounts={!analysis}
+                          />
                         </section>
                       )}
                       {expandedApplicationId === app.id && app.applicant_details && (
@@ -415,6 +403,7 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                                   ['Email', app.applicant_details.email],
                                   ['Phone', app.applicant_details.phone],
                                   ['Location', app.applicant_details.location],
+                                  ['Headline', app.applicant_details.headline],
                                   ['Profile link', app.applicant_details.profileUrl],
                                   ['Summary', app.applicant_details.summary],
                                   ['Years of experience', app.applicant_details.yearsExperience],
@@ -422,6 +411,11 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                                 ].filter(([, value]) => value).map(([label, value]) => (
                                   <div key={label}><dt className="inline font-semibold">{label}: </dt><dd className="inline whitespace-pre-line break-words">{String(value)}</dd></div>
                                 ))}
+                                {Object.entries(app.applicant_details.links || {})
+                                  .filter(([key, value]) => key !== 'linkedin' && key !== 'portfolio' && value)
+                                  .map(([key, value]) => (
+                                    <div key={key}><dt className="inline font-semibold">{key}: </dt><dd className="inline break-words">{String(value)}</dd></div>
+                                  ))}
                               </dl>
                             </div>
                             <div className="space-y-3">
@@ -430,6 +424,19 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
                                 {(app.applicant_details.education || []).length ? (
                                   <ul className="space-y-1">
                                     {app.applicant_details.education.map((item, index) => <li key={index}>{[item.degreeLevel, item.fieldOfStudy, item.school, item.yearGraduated].filter(Boolean).join(' · ')}</li>)}
+                                  </ul>
+                                ) : <p className={muted}>Not provided</p>}
+                              </div>
+                              <div>
+                                <h3 className="mb-1 font-bold">Work experience</h3>
+                                {(app.applicant_details.experience || []).length ? (
+                                  <ul className="space-y-2">
+                                    {app.applicant_details.experience.map((item, index) => (
+                                      <li key={index}>
+                                        <p>{[item.title, item.company, item.startDate, item.endDate].filter(Boolean).join(' · ')}</p>
+                                        {(item.responsibilities || []).map((duty, dutyIndex) => <p key={dutyIndex} className={muted}>{duty}</p>)}
+                                      </li>
+                                    ))}
                                   </ul>
                                 ) : <p className={muted}>Not provided</p>}
                               </div>
@@ -486,7 +493,8 @@ function ReviewApplicationsModal({ job, onClose, isDarkMode }) {
 
 /* ------------------------------------------------------------------ Shared: save a job (create or edit) */
 const saveJob = async ({ mode, jobId, form, draftId }) => {
-  const validationError = Object.values(validateJobFields(form)).find(Boolean);
+  const payload = jobWithSkillTags(form);
+  const validationError = Object.values(validateJobFields(payload)).find(Boolean);
   if (validationError) return { success: false, message: validationError };
   if (!form.title.trim()) return { success: false, message: 'Job title is required.' };
   if (jobTextOnly(form.description).length > JOB_TEXT_LIMITS.description) {
@@ -505,7 +513,7 @@ const saveJob = async ({ mode, jobId, form, draftId }) => {
   }
   return apiFetch(mode === 'edit' ? `/api/jobs/${jobId}` : '/api/post-job', {
     method: mode === 'edit' ? 'PUT' : 'POST',
-    body: JSON.stringify({ ...form, draftId }),
+    body: JSON.stringify({ ...payload, draftId }),
   });
 };
 
@@ -703,6 +711,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
   const fillFromJob = (job) => ({
       title: job.title || '', location: job.location || '', work_type: job.work_type || 'Remote',
       employment_type: job.employment_type || 'Full-time', description: job.description || '', requirements: job.requirements || '',
+      required_skills: (job.required_skills || []).join(', '), preferred_skills: (job.preferred_skills || []).join(', '),
       experience_level: job.experience_level || '', job_category: job.job_category || '',
       salary_min: job.salary_min ?? '', salary_max: job.salary_max ?? '',
     });

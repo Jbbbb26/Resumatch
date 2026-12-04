@@ -21,7 +21,7 @@ export function useApplicantLocations(recruiterId) {
         supabase.from('job_postings').select('id, title, is_archived')
           .eq('recruiter_id', recruiterId).order('created_at', { ascending: false }),
         supabase.from('applications')
-          .select('*, job_postings!inner(id, title, recruiter_id), candidate_profiles(*)')
+          .select('id, job_id, status, stage, applied_at, applicant_details, job_postings!inner(id, title, recruiter_id), candidate_profiles(location)')
           .eq('job_postings.recruiter_id', recruiterId),
       ]);
       if (jobResult.error) throw jobResult.error;

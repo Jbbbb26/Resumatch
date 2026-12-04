@@ -1,8 +1,12 @@
-alter table public.job_postings add column publication_pending boolean not null default false;
-alter table public.job_postings add constraint unpublished_drafts_are_hidden
-  check (not publication_pending or (is_archived is true and hiring_status = 'closed'));
+alter table public.job_postings add column if not exists publication_pending boolean not null default false;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'unpublished_drafts_are_hidden') then
+    alter table public.job_postings add constraint unpublished_drafts_are_hidden
+      check (not publication_pending or (is_archived is true and hiring_status = 'closed'));
+  end if;
+end $$;
 
-create function public.enforce_job_attachment_limit()
+create or replace function public.enforce_job_attachment_limit()
 returns trigger language plpgsql security definer set search_path = ''
 as $$
 begin
@@ -15,10 +19,11 @@ begin
   return new;
 end;
 $$;
+drop trigger if exists enforce_job_attachment_limit on public.job_listing_attachments;
 create trigger enforce_job_attachment_limit before insert or update of job_id
   on public.job_listing_attachments for each row execute function public.enforce_job_attachment_limit();
 
-create function public.validate_hiring_details()
+create or replace function public.validate_hiring_details()
 returns trigger language plpgsql set search_path = ''
 as $$
 begin
@@ -59,5 +64,6 @@ begin
   return new;
 end;
 $$;
+drop trigger if exists validate_hiring_details on public.applications;
 create trigger validate_hiring_details before insert or update on public.applications
   for each row execute function public.validate_hiring_details();

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { resumeVersionPrefix } from './src/data/activeResume.js';
-// POST /api/parse-resume: read a candidate's PDF resume with Gemini and fill in
+// PUT /api/resume: read a candidate's PDF resume with Gemini and fill in
 // their profile. When the resume can't be read, the response says why and what
 // to do next: { success: false, code, message, nextStep, retryable }.
 import { filterResumeSkills } from './src/data/skillFilters.js';
@@ -37,6 +37,11 @@ export const RESUME_ERRORS = Object.freeze({
     status: 422, retryable: false,
     message: "We couldn't find any resume details in this file.",
     nextStep: 'It may be a scanned image or a photo. Upload a PDF exported from Word or Google Docs, or click "Edit Data" to fill in your details yourself.',
+  },
+  INVALID_RESULT: {
+    status: 502, retryable: true,
+    message: 'The resume reader returned an incomplete result.',
+    nextStep: 'Choose the PDF again to retry. If it keeps happening, fill in your details manually.',
   },
   NOT_A_RESUME: {
     status: 422, retryable: false,
@@ -116,10 +121,22 @@ export async function generateResumeContent(ai, contents) {
 
 /** Quick checks on the raw file before sending it to Gemini. */
 export function inspectPdf(buffer) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new ResumeReadError('NOT_PDF');
   if (buffer.length > MAX_RESUME_BYTES) throw new ResumeReadError('TOO_LARGE');
   const head = buffer.subarray(0, 1024).toString('latin1');
   if (!head.includes('%PDF-')) throw new ResumeReadError('NOT_PDF');
-  return { encrypted: buffer.toString('latin1').includes('/Encrypt') };
+  const tail = buffer.subarray(Math.max(0, buffer.length - 4096)).toString('latin1');
+  const end = /startxref\s+(\d+)\s+%%EOF[\s\x00]*$/.exec(tail);
+  const offset = Number(end?.[1]);
+  const xref = Number.isSafeInteger(offset) && offset > 0 && offset < buffer.length
+    ? buffer.subarray(offset, Math.min(buffer.length, offset + 4096)).toString('latin1') : '';
+  const document = buffer.toString('latin1');
+  if (!/\/Root\s+\d+\s+\d+\s+R\b/.test(document)
+    || (!/^xref\b[\s\S]*?\btrailer\b/.test(xref)
+      && !/^\d+\s+\d+\s+obj\b[\s\S]*?\/Type\s*\/XRef\b/.test(xref))) {
+    throw new ResumeReadError('NOT_PDF');
+  }
+  return { encrypted: document.includes('/Encrypt') };
 }
 
 const PROMPT = `
@@ -146,6 +163,7 @@ Required JSON Structure:
   "location": "Candidate city or area, province or empty string"
 }
 `;
+export const RESUME_PARSE_PROMPT = PROMPT;
 
 export function normalizeResumeContact(parsed) {
   const phone = typeof parsed?.phone === 'string' ? parsed.phone.trim() : '';
@@ -163,8 +181,36 @@ export function mergeResumeContact(existing, extracted) {
   };
 }
 
+const resumeText = (value) => typeof value === 'string' ? value.trim() : '';
+
+function normalizeExperience(value) {
+  return (Array.isArray(value) ? value : []).flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const title = resumeText(entry.title);
+    if (!title) return [];
+    return [{
+      title,
+      company: resumeText(entry.company),
+      startDate: resumeText(entry.startDate),
+      endDate: resumeText(entry.endDate),
+      responsibilities: (Array.isArray(entry.responsibilities) ? entry.responsibilities : [])
+        .map(resumeText).filter(Boolean),
+    }];
+  });
+}
+
+function normalizeEducation(value) {
+  return (Array.isArray(value) ? value : []).flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+    const degree = resumeText(entry.degree);
+    const school = resumeText(entry.school);
+    if (!degree && !school) return [];
+    return [{ degree, school, year: resumeText(entry.year) }];
+  });
+}
+
 /** Turn Gemini's reply into resume data, or throw a ResumeReadError. */
-export function interpretReply(text, { encrypted = false } = {}) {
+export function interpretReply(text) {
   const raw = String(text || '').replace(/```(?:json)?/gi, '').trim();
   let parsed = null;
   try {
@@ -173,18 +219,18 @@ export function interpretReply(text, { encrypted = false } = {}) {
     const match = raw.match(/\{[\s\S]*\}/);
     if (match) { try { parsed = JSON.parse(match[0]); } catch { parsed = null; } }
   }
-  const unreadable = encrypted ? 'PASSWORD_PROTECTED' : 'NO_TEXT';
-  if (!parsed || typeof parsed !== 'object') throw new ResumeReadError(unreadable);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ResumeReadError('INVALID_RESULT');
   if (parsed.error === 'not_a_resume') throw new ResumeReadError('NOT_A_RESUME');
-  if (parsed.error) throw new ResumeReadError(unreadable);
+  if (parsed.error === 'unreadable') throw new ResumeReadError('NO_TEXT');
+  if (parsed.error) throw new ResumeReadError('INVALID_RESULT');
 
   const data = {
-    experience: Array.isArray(parsed.experience) ? parsed.experience : [],
-    education: Array.isArray(parsed.education) ? parsed.education : [],
+    experience: normalizeExperience(parsed.experience),
+    education: normalizeEducation(parsed.education),
     skills: filterResumeSkills(parsed.skills),
     ...normalizeResumeContact(parsed),
   };
-  if (!data.experience.length && !data.education.length && !data.skills.length) throw new ResumeReadError(unreadable);
+  if (!data.experience.length && !data.education.length && !data.skills.length) throw new ResumeReadError('INVALID_RESULT');
   return data;
 }
 
@@ -199,36 +245,27 @@ export function createParseResumeHandler({ supabase, ai }) {
   };
 
   return async function parseResumeHandler(req, res) {
-    const replacing = req.method === 'PUT';
-    const userId = req.user.id;
-    const fileName = replacing ? resumeVersionPrefix(userId) + randomUUID() + '.pdf' : req.body?.fileName;
-    let originalFileName = req.body?.originalFileName;
-    if (replacing) {
-      try { originalFileName = decodeURIComponent(req.headers['x-resume-filename'] || ''); }
-      catch { return fail(res, 'NOT_PDF'); }
-      if (!/\.pdf$/i.test(originalFileName) || !Buffer.isBuffer(req.body)) return fail(res, 'NOT_PDF');
-    } else if (req.body?.userId !== userId || !String(fileName || '').startsWith(userId + '-resume.')) {
-      return res.status(403).json({ success: false, error: 'You can only parse your own resume.', message: 'You can only read your own resume.' });
+    if (req.method !== 'PUT') {
+      return res.status(405).json({ success: false, message: 'Use the resume upload endpoint.' });
     }
+    const userId = req.user.id;
+    const fileName = resumeVersionPrefix(userId) + randomUUID() + '.pdf';
+    let originalFileName;
+    try { originalFileName = decodeURIComponent(req.headers['x-resume-filename'] || ''); }
+    catch { return fail(res, 'NOT_PDF'); }
+    if (!/\.pdf$/i.test(originalFileName) || !Buffer.isBuffer(req.body)) return fail(res, 'NOT_PDF');
     console.log(`Processing file: ${fileName} for user: ${userId}`);
 
-    let buffer = replacing ? req.body : null;
-    if (!replacing) try {
-      const { data: fileData, error: downloadError } = await supabase.storage.from('resumes').download(fileName);
-      if (downloadError || !fileData) throw new ResumeReadError('FILE_MISSING', downloadError);
-      buffer = Buffer.from(await fileData.arrayBuffer());
-    } catch (error) {
-      return fail(res, error.code || 'FILE_MISSING', error);
-    }
+    const buffer = req.body;
 
     let structuredData;
     let vectorArray;
     try {
       const { encrypted } = inspectPdf(buffer);
-      if (replacing && encrypted) throw new ResumeReadError('PASSWORD_PROTECTED');
+      if (encrypted) throw new ResumeReadError('PASSWORD_PROTECTED');
       const response = await generateResumeContent(ai,
         [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
-      structuredData = interpretReply(response?.text, { encrypted });
+      structuredData = interpretReply(response?.text);
 
       const textToEmbed = resumeEmbeddingText(structuredData);
       const embeddingResult = await withRetries(() => ai.models.embedContent({ model: EMBEDDING_MODEL, contents: textToEmbed }));
@@ -243,47 +280,38 @@ export function createParseResumeHandler({ supabase, ai }) {
       const { data: existing, error: existingError } = await supabase.from('candidate_profiles')
         .select('resume_data, phone, location').eq('id', userId).maybeSingle();
       if (existingError) throw existingError;
+      if (!existing) throw new Error('Candidate profile is unavailable.');
       const links = existing?.resume_data?.links;
-      const displayName = (typeof originalFileName === 'string' ? originalFileName : existing?.resume_data?.originalFileName || '')
-        .split(/[\\/]/).pop().trim().slice(0, 255);
+      const displayName = originalFileName.split(/[\\/]/).pop().trim().slice(0, 255);
       const { phone: extractedPhone, location: extractedLocation, ...resumeFields } = structuredData;
       const contact = mergeResumeContact(existing, { phone: extractedPhone, location: extractedLocation });
       const resumeData = {
         ...resumeFields,
-        ...(replacing
-          ? { activeFile: { name: fileName, metadata: { size: buffer.length } } }
-          : Object.hasOwn(existing?.resume_data || {}, 'activeFile') ? { activeFile: existing.resume_data.activeFile } : {}),
+        activeFile: { name: fileName, metadata: { size: buffer.length } },
         ...(links && { links }),
         ...(displayName && { originalFileName: displayName }),
       };
 
-      if (replacing) {
-        if (!existing) throw new Error('Candidate profile is unavailable.');
-        const { error: uploadError } = await supabase.storage.from('resumes')
-          .upload(fileName, buffer, { contentType: 'application/pdf', upsert: false });
-        if (uploadError) throw uploadError;
-      }
+      const { error: uploadError } = await supabase.storage.from('resumes')
+        .upload(fileName, buffer, { contentType: 'application/pdf', upsert: false });
+      if (uploadError) throw uploadError;
 
       const update = supabase.from('candidate_profiles').update({
         resume_data: resumeData,
         skills: structuredData.skills,
         experience: structuredData.experience,
+        education: structuredData.education,
         ...(extractedPhone && !String(existing?.phone || '').trim() ? { phone: extractedPhone } : {}),
         ...(extractedLocation && !String(existing?.location || '').trim() ? { location: extractedLocation } : {}),
         resume_embedding: vectorArray,
         resume_status: 'Parsed successfully',
         last_synced: new Date().toISOString(),
       }).eq('id', userId);
-      if (replacing) {
-        const { data: saved, error: updateError } = await update.select('id').maybeSingle();
-        if (updateError || !saved) {
-          // If the server confirmed failure, the file was never made active.
-          if (!updateError || updateError.code) await supabase.storage.from('resumes').remove([fileName]);
-          throw updateError || new Error('Candidate profile is unavailable.');
-        }
-      } else {
-        const { error: updateError } = await update;
-        if (updateError) throw updateError;
+      const { data: saved, error: updateError } = await update.select('id').maybeSingle();
+      if (updateError || !saved) {
+        // If the server confirmed failure, the file was never made active.
+        if (!updateError || updateError.code) await supabase.storage.from('resumes').remove([fileName]);
+        throw updateError || new Error('Candidate profile is unavailable.');
       }
       console.log('Resume parsed and vectorized.');
       return res.json({ success: true, data: { ...resumeData, ...contact }, message: 'Resume parsed and vectorized successfully.' });
