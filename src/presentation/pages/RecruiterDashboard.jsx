@@ -60,16 +60,16 @@ function Badge({ children, positive = false, isDarkMode }) {
 function Sidebar({ active, onNavigate, isDarkMode }) {
   const items = [['home', 'Dashboard'], ['jobs', 'Job Listings'], ['pipeline', 'Pipeline'], ['locations', 'Applicant Locations']];
   return (
-    <aside className={`flex w-[250px] shrink-0 flex-col gap-4 px-5 py-8 border-r transition-colors duration-200 ${isDarkMode ? 'bg-[#090e15] border-white/5' : 'bg-slate-50 border-slate-200'}`}>
-      <div className={`mb-4 text-xs font-bold tracking-wider uppercase ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
+    <aside className={`w-full min-w-0 border-b px-4 py-3 transition-colors duration-200 lg:w-[250px] lg:shrink-0 lg:border-b-0 lg:border-r lg:px-5 lg:py-8 ${isDarkMode ? 'bg-[#090e15] border-white/5' : 'bg-slate-50 border-slate-200'}`}>
+      <div className={`mb-4 hidden text-xs font-bold uppercase tracking-wider lg:block ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
         Menu
       </div>
-      <nav className="flex flex-col gap-1.5">
+      <nav aria-label="Recruiter sections" className="flex gap-1.5 overflow-x-auto lg:flex-col lg:overflow-visible">
         {items.map(([id, label]) => (
           <button
             key={id}
             onClick={() => onNavigate(id)}
-            className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left text-sm transition-all duration-200 ${active === id ? 'bg-[#ea6036] text-white font-semibold shadow-md' : (isDarkMode ? 'text-slate-400 hover:bg-[#121b27] hover:text-white' : 'text-slate-600 hover:bg-slate-200 hover:text-slate-900')}`}
+            className={`shrink-0 whitespace-nowrap rounded-xl px-3.5 py-2.5 text-left text-sm transition-all duration-200 lg:w-full lg:py-3 ${active === id ? 'bg-[#ea6036] text-white font-semibold shadow-md' : (isDarkMode ? 'text-slate-400 hover:bg-[#121b27] hover:text-white' : 'text-slate-600 hover:bg-slate-200 hover:text-slate-900')}`}
           >
             {label}
           </button>
@@ -563,7 +563,7 @@ function JobListingsPreview({ jobs, applicants, onManage, isDarkMode }) {
       ) : (
         <>
           {preview.map((job) => (
-            <div key={job.id} className={`flex items-center justify-between gap-4 border-b py-4 last:border-0 ${isDarkMode ? 'border-white/5' : 'border-slate-100'}`}>
+            <div key={job.id} className={`flex flex-col gap-3 border-b py-4 last:border-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${isDarkMode ? 'border-white/5' : 'border-slate-100'}`}>
               <div className="min-w-0">
                 <div className={`flex items-center gap-2 truncate text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                   {job.title}
@@ -571,7 +571,7 @@ function JobListingsPreview({ jobs, applicants, onManage, isDarkMode }) {
                 </div>
                 <div className={`mt-1 text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>{formatPostedDate(job.created_at)} - {job.work_type || 'Work type not specified'}</div>
               </div>
-              <div className="flex shrink-0 items-center gap-6 text-right">
+              <div className="flex shrink-0 items-center gap-6 text-left sm:text-right">
                 <div>
                   <div className={`text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{applicantCountFor(applicants, job.id)}</div>
                   <div className={`text-[10px] uppercase tracking-wider ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>applicants</div>
@@ -944,9 +944,9 @@ export default function RecruiterDashboard() {
           ? navigate(`/messages?application=${notification.application_id}`) : setView('pipeline')}
         onHome={() => { setView('home'); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
       />
-      <div className="flex max-w-[1400px] mx-auto">
+      <div className="mx-auto flex max-w-[1400px] min-w-0 flex-col lg:flex-row">
         <Sidebar active={view} onNavigate={setView} isDarkMode={isDarkMode} />
-        <main className="min-w-0 flex-1 overflow-y-auto px-6 py-8 lg:px-11">
+        <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-11">
           {content}
         </main>
       </div>

@@ -64,19 +64,19 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
 
   return (
     <header className={`w-full border-b sticky top-0 z-40 transition-colors duration-200 py-3 ${isDarkMode ? 'bg-[#090e15] border-white/5' : 'bg-white border-slate-200'}`}>
-      <div className="w-full px-6 flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <a className="flex items-center space-x-2.5 group" href="/" onClick={goHome} aria-label="ResuMatch home">
-            <img src={AppIcon} alt="ResuMatch Logo" className="w-10 h-10 object-cover rounded" />
-            <span className={`font-serif text-xl font-bold tracking-normal ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+      <div className="flex w-full min-w-0 items-center justify-between gap-2 px-3 sm:px-6">
+        <div className="min-w-0 shrink-0">
+          <a className="group flex items-center gap-2" href="/" onClick={goHome} aria-label="ResuMatch home">
+            <img src={AppIcon} alt="ResuMatch Logo" className="h-9 w-9 shrink-0 rounded object-cover sm:h-10 sm:w-10" />
+            <span className={`hidden font-serif text-lg font-bold tracking-normal min-[420px]:inline sm:text-xl ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
               ResuMatch
             </span>
           </a>
         </div>
 
-        <div className="flex items-center space-x-6">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-6">
           
-          <div className={`flex items-center space-x-4 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+          <div className={`flex items-center gap-2 sm:gap-4 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
             <button type="button" onClick={goHome} aria-label="Go to dashboard" title="Dashboard" className={`flex items-center transition-colors ${isDarkMode ? 'hover:text-white' : 'hover:text-slate-900'}`}>
               <svg className="block w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>
             </button>
@@ -105,7 +105,7 @@ export const TopHeader = ({ user, isDarkMode, toggleTheme, openProfile, logout, 
           <div className="relative" ref={dropdownRef}>
             <button 
               onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-              className="flex items-center gap-2 focus:outline-none"
+              className="flex items-center gap-1 focus:outline-none sm:gap-2"
             >
               <span className="w-8 h-8 rounded-full bg-[#ea6036] text-white font-bold text-xs flex items-center justify-center">
                 {user.initials}

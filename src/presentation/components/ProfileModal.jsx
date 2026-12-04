@@ -361,13 +361,13 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 transition-opacity duration-200" aria-modal="true">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 transition-opacity duration-200 sm:p-6" aria-modal="true">
       <div className={`fixed inset-0 backdrop-blur-md transition-opacity ${isDarkMode ? 'bg-[#04080e]/80' : 'bg-slate-900/30'}`} onClick={onClose}></div>
-      <div className={`relative w-full max-w-5xl rounded-2xl shadow-2xl overflow-hidden z-10 flex flex-col max-h-[90vh] transition-colors duration-200 ${isDarkMode ? 'bg-[#0d1622] border border-[#1b2b3b]' : 'bg-white border border-slate-200'}`}>
+      <div className={`relative z-10 flex max-h-[calc(100dvh-1rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl shadow-2xl transition-colors duration-200 sm:max-h-[90vh] ${isDarkMode ? 'bg-[#0d1622] border border-[#1b2b3b]' : 'bg-white border border-slate-200'}`}>
         <button onClick={onClose} className={`absolute top-4 right-4 p-2 rounded-full transition-colors z-20 ${isDarkMode ? 'bg-[#121b27] hover:bg-[#1a2636] border border-white/5 text-slate-400 hover:text-white' : 'bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-500 hover:text-slate-900'}`}>
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
         </button>
-        <div className="overflow-y-auto p-6 md:p-8 space-y-6">
+        <div className="min-h-0 space-y-6 overflow-y-auto p-3 sm:p-6 md:p-8">
           {isLoadingProfile ? (
             <div role="status" aria-live="polite" className="space-y-6">
               <p className={`text-sm font-medium ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>Loading candidate profile…</p>
@@ -545,18 +545,18 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
             <div className={`rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 transition-colors ${isDarkMode ? 'bg-[#0a121c] border border-white/5' : 'bg-white border border-slate-200'}`}>
               {resumeData ? (
                 <>
-                  <div className="flex items-start gap-4">
-                    <div className={`p-3 rounded-lg border text-[#ea6036] transition-colors ${isDarkMode ? 'bg-[#1a2636] border-white/5' : 'bg-slate-100 border-slate-200'}`}>
+                  <div className="flex min-w-0 items-start gap-3 sm:gap-4">
+                    <div className={`shrink-0 rounded-lg border p-3 text-[#ea6036] transition-colors ${isDarkMode ? 'bg-[#1a2636] border-white/5' : 'bg-slate-100 border-slate-200'}`}>
                       <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z" clipRule="evenodd"></path></svg>
                     </div>
-                    <div>
-                      <h3 className={`text-sm font-bold mb-1 truncate max-w-[200px] sm:max-w-xs transition-colors ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{originalResumeName || 'Resume.pdf'}</h3>
+                    <div className="min-w-0">
+                      <h3 className={`mb-1 max-w-full truncate text-sm font-bold transition-colors sm:max-w-xs ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{originalResumeName || 'Resume.pdf'}</h3>
                       <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] transition-colors ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                         <span>{resumeData.size} • {resumeData.status}</span>
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
                     {!isRecruiterView && <button
                       type="button"
                       onClick={handleDownload}
@@ -586,7 +586,7 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
                       <button
                         onClick={() => setShowDeleteModal(true)}
                         disabled={isUploading || isDeleting || isParsing}
-                        className={`flex-1 sm:flex-none px-4 py-2 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors border disabled:opacity-50 disabled:cursor-not-allowed ${isDarkMode ? 'border-red-900/50 text-red-400 hover:bg-red-900/20' : 'border-red-200 text-red-600 hover:bg-red-50'}`}
+                        className={`col-span-2 flex items-center justify-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:col-span-1 ${isDarkMode ? 'border-red-900/50 text-red-400 hover:bg-red-900/20' : 'border-red-200 text-red-600 hover:bg-red-50'}`}
                       >
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
                         Delete Resume

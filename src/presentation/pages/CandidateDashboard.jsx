@@ -1015,7 +1015,7 @@ export default function CandidateDashboard() {
         <div className="mb-12 grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(320px,1fr)] lg:gap-8">
           <section aria-label={jobView === 'recommended' ? 'Recommended job listings' : 'All job listings'} className="min-w-0">
             <div className="mb-4 flex min-h-8 flex-wrap items-center gap-2">
-              <h2 className={`text-xl font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+              <h2 className={`break-words text-xl font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                 {jobView === 'recommended' ? 'Recommended' : 'All jobs'}
               </h2>
               {highestVisibleMatch !== null && !jobsLoading && !recommendationsLoading && !jobsError && (
@@ -1027,21 +1027,21 @@ export default function CandidateDashboard() {
                 <span aria-live="polite" className={`text-xs ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
                   {jobsLoading ? 'Loading jobs' : 'Finding matches'}
                 </span>}
-              <label className={`ml-auto flex items-center gap-1.5 text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+              <label className={`flex w-full items-center gap-1.5 text-xs sm:ml-auto sm:w-auto ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                 Sort by
                 <select value={jobSort} onChange={(event) => setJobSort(event.target.value)}
                   disabled={jobsLoading || (jobView === 'recommended' && recommendationsLoading)}
-                  className={`rounded-lg border px-2 py-1.5 text-xs font-semibold outline-none focus:ring-2 focus:ring-[#ea6036]/40 ${isDarkMode ? 'border-white/10 bg-[#1a2636] text-slate-200' : 'border-slate-200 bg-white text-slate-700'}`}>
+                  className={`min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-xs font-semibold outline-none focus:ring-2 focus:ring-[#ea6036]/40 sm:flex-none ${isDarkMode ? 'border-white/10 bg-[#1a2636] text-slate-200' : 'border-slate-200 bg-white text-slate-700'}`}>
                   {JOB_SORTS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </label>
-              <div className={`inline-flex rounded-lg border p-0.5 ${isDarkMode ? 'border-white/10 bg-[#1a2636]' : 'border-slate-200 bg-slate-100'}`} role="group" aria-label="Job listing view">
+              <div className={`inline-flex w-full rounded-lg border p-0.5 sm:w-auto ${isDarkMode ? 'border-white/10 bg-[#1a2636]' : 'border-slate-200 bg-slate-100'}`} role="group" aria-label="Job listing view">
                 {[
                   { key: 'recommended', label: 'Recommended' },
                   { key: 'all', label: 'All jobs' },
                 ].map(({ key, label }) => (
                   <button key={key} type="button" onClick={() => setJobView(key)} aria-pressed={jobView === key}
-                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${jobView === key
+                    className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors sm:flex-none ${jobView === key
                       ? 'bg-[#ea6036] text-white shadow-sm'
                       : isDarkMode ? 'text-slate-300 hover:bg-white/10' : 'text-slate-600 hover:bg-white'}`}>
                     {label}

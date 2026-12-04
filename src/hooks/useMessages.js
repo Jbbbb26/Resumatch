@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
 import { terminalMessageStatus } from '../data/pipelineStages.js';
+import { mergeMessages } from '../data/messageSync.js';
 
 // Fired after messages are read or sent so badges and lists refresh everywhere.
 export const MESSAGES_CHANGED_EVENT = 'resumatch:messages-changed';
@@ -26,13 +27,18 @@ export function useUnreadMessageCount(userId) {
     const channel = supabase
       .channel(channelName(`unread-${userId}`))
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, refresh)
-      .subscribe();
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, refresh)
+      .subscribe((status) => { if (status === 'SUBSCRIBED') refresh(); });
+    const timer = setInterval(() => { if (!document.hidden) refresh(); }, 10000);
     window.addEventListener(MESSAGES_CHANGED_EVENT, refresh);
     window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
     return () => {
+      clearInterval(timer);
       supabase.removeChannel(channel);
       window.removeEventListener(MESSAGES_CHANGED_EVENT, refresh);
       window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
     };
   }, [refresh, userId]);
 
@@ -59,12 +65,19 @@ export function useConversations(userId) {
     const channel = supabase
       .channel(channelName(`conversations-${userId}`))
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, refresh)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages' }, refresh)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'applications' }, refresh)
-      .subscribe();
+      .subscribe((status) => { if (status === 'SUBSCRIBED') refresh(); });
+    const timer = setInterval(() => { if (!document.hidden) refresh(); }, 10000);
     window.addEventListener(MESSAGES_CHANGED_EVENT, refresh);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
     return () => {
+      clearInterval(timer);
       supabase.removeChannel(channel);
       window.removeEventListener(MESSAGES_CHANGED_EVENT, refresh);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
     };
   }, [refresh, userId]);
 
@@ -79,7 +92,7 @@ export async function fetchConversation(applicationId) {
 }
 
 /** Messages in one conversation, live, with send and auto mark-as-read. */
-export function useThread(applicationId, userId, initialStatus, candidateId = null) {
+export function useThread(applicationId, userId, initialStatus) {
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
@@ -112,52 +125,63 @@ export function useThread(applicationId, userId, initialStatus, candidateId = nu
     refreshStatus();
     const refreshReceipts = async () => {
       if (document.hidden) return;
-      let query = supabase.from('messages').select('id, read_at')
-        .eq('application_id', applicationId).not('read_at', 'is', null);
-      query = candidateId ? query.neq('sender_id', candidateId) : query.eq('sender_id', userId);
-      const { data } = await query;
+      const { data } = await supabase.from('messages').select('id, read_at')
+        .eq('application_id', applicationId).eq('sender_id', userId).not('read_at', 'is', null);
       if (cancelled || !data?.length) return;
       const byId = new Map(data.map((item) => [item.id, item.read_at]));
       setMessages((current) => current.map((item) => byId.has(item.id) && item.read_at !== byId.get(item.id)
         ? { ...item, read_at: byId.get(item.id) } : item));
     };
+    const syncMessages = async (limit = 50, initial = false) => {
+      const { data, error: loadError } = await supabase.from('messages')
+        .select('id, application_id, sender_id, recipient_id, body, created_at, read_at')
+        .eq('application_id', applicationId)
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      if (cancelled) return;
+      if (loadError) {
+        if (initial) setError(loadError.message);
+      } else {
+        setMessages((current) => mergeMessages(current, data || []));
+        if (!document.hidden && data?.some((message) => message.recipient_id === userId && !message.read_at)) markRead();
+      }
+      if (initial) setIsLoading(false);
+    };
+    const resumeSync = () => {
+      if (document.hidden) return;
+      syncMessages();
+      refreshReceipts();
+      markRead();
+    };
+    const pollTimer = setInterval(() => { if (!document.hidden) syncMessages(); }, 5000);
     const receiptTimer = setInterval(refreshReceipts, 30000);
-    window.addEventListener('focus', refreshReceipts);
-
-    supabase.from('messages')
-      .select('id, application_id, sender_id, recipient_id, body, created_at, read_at')
-      .eq('application_id', applicationId)
-      .order('created_at', { ascending: true })
-      .limit(500)
-      .then(({ data, error: loadError }) => {
-        if (cancelled) return;
-        if (loadError) setError(loadError.message);
-        else setMessages(data || []);
-        setIsLoading(false);
-        markRead();
-      });
+    window.addEventListener('focus', resumeSync);
+    document.addEventListener('visibilitychange', resumeSync);
 
     const channel = supabase
       .channel(channelName(`thread-${applicationId}`))
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `application_id=eq.${applicationId}` }, (payload) => {
         if (activeId.current !== applicationId) return;
-        setMessages((current) => (current.some((item) => item.id === payload.new.id) ? current : [...current, payload.new]));
-        if (payload.new.recipient_id === userId) markRead();
+        setMessages((current) => mergeMessages(current, [payload.new]));
+        if (payload.new.recipient_id === userId && !document.hidden) markRead();
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `application_id=eq.${applicationId}` }, (payload) => {
         if (activeId.current !== applicationId) return;
-        setMessages((current) => current.map((item) => item.id === payload.new.id ? { ...item, ...payload.new } : item));
+        setMessages((current) => mergeMessages(current, [payload.new]));
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'applications', filter: `id=eq.${applicationId}` }, refreshStatus)
-      .subscribe();
+      .subscribe((status) => { if (status === 'SUBSCRIBED') syncMessages(); });
+    syncMessages(500, true);
 
     return () => {
       cancelled = true;
+      clearInterval(pollTimer);
       clearInterval(receiptTimer);
-      window.removeEventListener('focus', refreshReceipts);
+      window.removeEventListener('focus', resumeSync);
+      document.removeEventListener('visibilitychange', resumeSync);
       supabase.removeChannel(channel);
     };
-  }, [applicationId, userId, markRead, initialStatus, candidateId]);
+  }, [applicationId, userId, markRead, initialStatus]);
 
   const send = useCallback(async (text) => {
     const body = String(text || '').trim();
@@ -180,7 +204,7 @@ export function useThread(applicationId, userId, initialStatus, candidateId = nu
       .single();
     setIsSending(false);
     if (sendError) { setError(sendError.message || 'Message not sent.'); return false; }
-    setMessages((current) => (current.some((item) => item.id === data.id) ? current : [...current, data]));
+    setMessages((current) => mergeMessages(current, [data]));
     announce();
     return true;
   }, [applicationId, userId]);

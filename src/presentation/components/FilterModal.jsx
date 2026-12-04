@@ -113,18 +113,18 @@ export const FilterModal = ({ onClose, isDarkMode = true, value = DEFAULT_JOB_FI
   const hint = `text-[11px] mt-1.5 leading-snug ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`;
 
   return (
-    <div aria-labelledby="modal-headline" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 transition-opacity duration-200" role="dialog">
+    <div aria-labelledby="modal-headline" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-2 transition-opacity duration-200 sm:p-6" role="dialog">
       <div className={`fixed inset-0 backdrop-blur-sm transition-opacity ${isDarkMode ? 'bg-[#04080e]/75' : 'bg-slate-900/30'}`} onClick={onClose}></div>
 
-      <div className={`relative w-full max-w-4xl border rounded-2xl shadow-2xl overflow-hidden z-10 my-auto transform transition-all duration-200 ${isDarkMode ? 'bg-[#0d1622] border-[#1b2b3b]' : 'bg-white border-slate-200'}`}>
-        <div className={`flex items-center justify-between px-6 py-4 border-b ${isDarkMode ? 'border-[#182635]' : 'border-slate-100'}`}>
+      <div className={`relative z-10 my-auto flex max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border shadow-2xl transition-all duration-200 ${isDarkMode ? 'bg-[#0d1622] border-[#1b2b3b]' : 'bg-white border-slate-200'}`}>
+        <div className={`flex items-center justify-between border-b px-4 py-4 sm:px-6 ${isDarkMode ? 'border-[#182635]' : 'border-slate-100'}`}>
           <h2 className={`font-sans text-base font-semibold tracking-wide ${isDarkMode ? 'text-white' : 'text-slate-900'}`} id="modal-headline">Filters</h2>
           <button onClick={onClose} aria-label="Close filters" className={`p-1 rounded-lg transition-colors ${isDarkMode ? 'text-slate-400 hover:text-white hover:bg-[#1a2838]' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'}`} type="button">
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
           </button>
         </div>
 
-        <div className="p-6 space-y-6 max-h-[70vh] overflow-y-auto">
+        <div className="min-h-0 space-y-6 overflow-y-auto p-4 sm:p-6">
           <div>
             <h3 className={`text-xs font-semibold tracking-wider mb-4 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Standard filters</h3>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { getCurrentUser, logoutUser } from '../../data/services/authService';
 import { TopHeader } from '../components/TopHeader';
 import { MAX_MESSAGE_LENGTH, fetchConversation, useConversations, useThread } from '../../hooks/useMessages';
+import { isOwnMessage } from '../../data/messageSync';
 import { usePipeline } from '../../hooks/usePipeline';
 import { buildPositionSummaries } from '../../data/messagePositions';
 import { PositionApplicantsPanel } from '../components/messages/PositionApplicantsPanel';
@@ -139,8 +140,7 @@ function ConversationList({ conversations, positions, selectedId, selectedJobId,
 
 function Thread({ conversation, userId, isDarkMode, onBack, onPosition, positionId }) {
   const { messages, isLoading, error, isSending, send, applicationStatus, readOnlyStatus } = useThread(
-    conversation?.application_id, userId, conversation?.application_status,
-    conversation?.my_role === 'recruiter' ? conversation.other_user_id : null);
+    conversation?.application_id, userId, conversation?.application_status);
   const [draft, setDraft] = useState('');
   const bottomRef = useRef(null);
   const scrollRef = useRef(null);
@@ -172,11 +172,11 @@ function Thread({ conversation, userId, isDarkMode, onBack, onPosition, position
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className={`flex items-center gap-3 border-b px-4 py-3 ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
+      <header className={`flex min-w-0 items-center gap-2 border-b px-3 py-3 sm:gap-3 sm:px-4 ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
         <button type="button" onClick={onBack} aria-label="Back to conversations" className={`rounded-lg p-1.5 md:hidden ${isDarkMode ? 'text-slate-300 hover:bg-white/10' : 'text-slate-600 hover:bg-slate-100'}`}>
           <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7" /></svg>
         </button>
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#ea6036] text-xs font-bold text-white">{initialsOf(conversation.other_name)}</span>
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#ea6036] text-xs font-bold text-white sm:h-10 sm:w-10">{initialsOf(conversation.other_name)}</span>
         <div className="min-w-0 flex-1">
           <p className={`truncate text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{conversation.other_name}</p>
           <p className={`truncate text-xs ${muted}`}>
@@ -184,8 +184,8 @@ function Thread({ conversation, userId, isDarkMode, onBack, onPosition, position
           </p>
         </div>
         {conversation.my_role === 'recruiter' && positionId
-          ? <button type="button" onClick={() => onPosition(positionId)} className="shrink-0 text-xs font-bold text-[#ea6036] hover:underline">View position</button>
-          : <Link to={applicationLink} className="shrink-0 text-xs font-bold text-[#ea6036] hover:underline">
+          ? <button type="button" onClick={() => onPosition(positionId)} className="max-w-[90px] shrink-0 text-right text-xs font-bold text-[#ea6036] hover:underline sm:max-w-none">View position</button>
+          : <Link to={applicationLink} className="max-w-[90px] shrink-0 text-right text-xs font-bold text-[#ea6036] hover:underline sm:max-w-none">
             {conversation.my_role === 'candidate' ? 'View application' : 'Open pipeline'}
           </Link>}
       </header>
@@ -200,13 +200,10 @@ function Thread({ conversation, userId, isDarkMode, onBack, onPosition, position
               Start the conversation about <strong>{conversation.job_title}</strong>. {conversation.my_role === 'candidate' ? 'The recruiter' : 'The candidate'} will see your message in their Messages.
             </p>
           ) : messages.map((message, index) => {
-            const mine = conversation.my_role === 'recruiter'
-              ? message.sender_id !== conversation.other_user_id
-              : message.sender_id === userId;
+            const mine = isOwnMessage(message, userId);
             const divider = messageDivider(messages[index - 1]?.created_at, message.created_at);
             const latestReadMine = mine && message.read_at && !messages.slice(index + 1).some((later) =>
-              (conversation.my_role === 'recruiter' ? later.sender_id !== conversation.other_user_id : later.sender_id === userId)
-              && later.read_at);
+              isOwnMessage(later, userId) && later.read_at);
             return (
               <div key={message.id}>
                 {divider && <div className={`my-4 flex items-center gap-3 text-center text-[11px] font-semibold ${muted}`}><span className={`h-px flex-1 ${isDarkMode ? 'bg-white/10' : 'bg-slate-200'}`} /><time dateTime={message.created_at}>{divider === 'day' ? `${dayLabel(message.created_at)} · ` : ''}{new Date(message.created_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time><span className={`h-px flex-1 ${isDarkMode ? 'bg-white/10' : 'bg-slate-200'}`} /></div>}

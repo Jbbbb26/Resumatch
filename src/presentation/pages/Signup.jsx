@@ -76,20 +76,20 @@ useEffect(() => {
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F9FA] font-sans">
       
-      <header className="flex items-center justify-between px-8 py-4 bg-white border-b border-slate-100">
+      <header className="flex items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-4 sm:px-8">
         <div className="flex items-center gap-2">
           <img src={AppIcon} alt="ResuMatch Logo" className="w-10 h-10 object-cover rounded" />
-          <span className="text-xl font-bold font-serif text-slate-900">ResuMatch</span>
+          <span className="font-serif text-lg font-bold text-slate-900 sm:text-xl">ResuMatch</span>
         </div>
-        <div className="flex items-center gap-6 text-sm font-medium text-slate-600">
+        <div className="flex items-center gap-2 text-xs font-medium text-slate-600 sm:text-sm">
           <Link to="/login" className="text-indigo-600 font-semibold hover:text-indigo-700">
             Sign In
           </Link>
         </div>
       </header>
 
-      <main className="flex-grow flex items-center justify-center p-6">
-        <div className="bg-white max-w-md w-full rounded-2xl shadow-sm border border-slate-200 p-8 space-y-8">
+      <main className="flex flex-grow items-center justify-center p-3 sm:p-6">
+        <div className="w-full max-w-md space-y-8 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
           
           <div className="space-y-1">
             <h1 className="text-2xl font-bold font-serif text-slate-900">

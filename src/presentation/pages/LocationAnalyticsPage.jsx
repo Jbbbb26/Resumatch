@@ -56,9 +56,9 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
       </header>
 
       <section className={`${card} flex flex-wrap items-end gap-3`} aria-label="Filters">
-        <label className={`flex flex-col gap-1 text-xs font-semibold ${muted}`}>
+        <label className={`flex w-full min-w-0 flex-col gap-1 text-xs font-semibold sm:w-auto ${muted}`}>
           Job
-          <select value={jobId} onChange={(event) => setJobId(event.target.value)} className={`${select} min-w-[200px]`}>
+          <select value={jobId} onChange={(event) => setJobId(event.target.value)} className={`${select} w-full min-w-0 sm:min-w-[200px]`}>
             <option value="all">All jobs</option>
             {jobs.map((job) => <option key={job.id} value={job.id}>{job.title}{job.is_archived ? ' (archived)' : ''}</option>)}
           </select>
@@ -101,7 +101,7 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
         </div>
       ) : (
         <>
-          <section className="grid grid-cols-2 gap-4 lg:grid-cols-4" aria-label="Summary">
+          <section className="grid grid-cols-1 gap-3 min-[380px]:grid-cols-2 lg:grid-cols-4" aria-label="Summary">
             {stats.map((stat) => (
               <div key={stat.label} className={card}>
                 <p className={`text-xs font-semibold uppercase tracking-wide ${muted}`}>{stat.label}</p>
