@@ -7,6 +7,16 @@ const escapeHtml = (value) => String(value ?? '')
 
 const isUrl = (value) => /^https?:\/\/\S+$/i.test(String(value || '').trim());
 
+const STATUS_EMAIL_CONTENT = {
+  applied: { subject: 'Application received | ResuMatch', message: 'Your application has been received. You can follow its progress in ResuMatch.' },
+  screening: { subject: 'Your application is in screening | ResuMatch', message: 'Your application has moved to screening. The recruiter is reviewing your information.' },
+  interview: { subject: 'Your application is in the interview stage | ResuMatch', message: 'Your application has moved to the interview stage. Open ResuMatch to review the latest details.' },
+  offer: { subject: 'Your application is in the offer stage | ResuMatch', message: 'Your application has moved to the offer stage. Open ResuMatch to review the update.' },
+  hired: { subject: 'Your application status is Hired | ResuMatch', message: 'Your application status is now Hired. Open ResuMatch to review the update.' },
+  rejected: { subject: 'Update on your application | ResuMatch', message: 'Thank you for applying. The recruiter has decided not to move forward with your application. You can review any feedback in ResuMatch.' },
+  withdrawn: { subject: 'Your application was withdrawn | ResuMatch', message: 'Your application has been withdrawn. You can review its details in ResuMatch.' },
+};
+
 function formatWhen(iso, timeZone) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
@@ -21,25 +31,30 @@ function formatWhen(iso, timeZone) {
  * @param {object} input.notification   row from public.notifications
  * @param {object} [input.application]  row from public.applications (optional)
  * @param {string} [input.companyName]
+ * @param {string} [input.jobTitle]
  * @param {string} [input.recipientName]
  * @param {string} input.appUrl         e.g. https://resumatch.vercel.app
  * @param {string} [input.timeZone]     IANA zone for interview times, e.g. Asia/Manila
  * @returns {{ subject, heading, message, detailsHtml, detailsText, actionUrl, actionLabel }}
  */
-export function buildNotificationEmail({ notification, application, companyName, recipientName, appUrl, timeZone = 'Asia/Manila' }) {
+export function buildNotificationEmail({ notification, application, companyName, jobTitle, recipientName, appUrl, timeZone = 'Asia/Manila' }) {
   const base = String(appUrl || '').replace(/\/$/, '');
   const isRecruiterNotice = ['new_applicant', 'reapplied', 'withdrawn'].includes(notification.type);
-  const actionUrl = isRecruiterNotice
+  const actionUrl = notification.type === 'new_message' && notification.application_id
+    ? `${base}/messages?application=${encodeURIComponent(notification.application_id)}`
+    : isRecruiterNotice
     ? `${base}/recruiter-dashboard`
     : notification.application_id
       ? `${base}/candidate-dashboard?application=${encodeURIComponent(notification.application_id)}`
       : `${base}/candidate-dashboard`;
 
   const details = []; // [label, value, isLink]
+  if (jobTitle) details.push(['Position', jobTitle]);
   if (companyName && !isRecruiterNotice) details.push(['Company', companyName]);
 
   const status = application?.status;
-  if (application && (notification.type === 'interview_updated' || status === 'Interview') && application.interview_at) {
+  if (notification.type === 'status_changed' && status) details.push(['Application status', status]);
+  if (application && (notification.type === 'interview_updated' || notification.type === 'status_changed' && status === 'Interview') && application.interview_at) {
     details.push(['When', formatWhen(application.interview_at, timeZone)]);
     if (application.interview_mode) details.push(['Format', application.interview_mode]);
     if (application.interview_location) {
@@ -57,15 +72,26 @@ export function buildNotificationEmail({ notification, application, companyName,
     return `<p style="margin:0 0 10px"><strong>${escapeHtml(label)}:</strong><br>${shown}</p>`;
   }).join('');
   const detailsText = details.map(([label, value]) => `${label}: ${value}`).join('\n');
+  const statusKey = String(status || '').toLowerCase();
+  const statusContent = notification.type === 'status_changed'
+    ? STATUS_EMAIL_CONTENT[statusKey === 'withdraw' ? 'withdrawn' : statusKey]
+    : null;
+  const interviewContent = notification.type === 'interview_updated'
+    ? { subject: 'Your interview details were updated | ResuMatch', message: 'Your interview details have been updated. Open ResuMatch to review the latest schedule and instructions.' }
+    : null;
+  const messageContent = notification.type === 'new_message'
+    ? { subject: 'New message about your application | ResuMatch', message: 'You have a new message in ResuMatch. Open the conversation to read and reply.' }
+    : null;
+  const emailContent = statusContent || interviewContent || messageContent;
 
   return {
-    subject: notification.title || 'ResuMatch update',
+    subject: emailContent?.subject || notification.title || 'ResuMatch update',
     heading: recipientName ? `Hi ${recipientName},` : 'Hi,',
-    message: notification.body || notification.title || 'There is an update on ResuMatch.',
+    message: emailContent?.message || notification.body || notification.title || 'There is an update on ResuMatch.',
     detailsHtml,
     detailsText,
     actionUrl,
-    actionLabel: isRecruiterNotice ? 'Open your pipeline' : 'View application details',
+    actionLabel: notification.type === 'new_message' ? 'Open conversation' : isRecruiterNotice ? 'Open your pipeline' : 'View application',
   };
 }
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { DATE_POSTED_OPTIONS, EMPLOYMENT_TYPES, EXPERIENCE_LEVELS, JOB_CATEGORIES, WORK_TYPES } from '../../data/jobOptions';
+import { validateSalary } from '../../data/validation';
 
 export const DEFAULT_JOB_FILTERS = Object.freeze({
   workTypes: [],
@@ -13,6 +14,7 @@ export const DEFAULT_JOB_FILTERS = Object.freeze({
   hideUnmetRequirements: false,
 });
 
+/** Number of filters that differ from the defaults (for the badge on the filter button). */
 export function countActiveFilters(filters) {
   return [
     filters.workTypes.length > 0,
@@ -28,18 +30,20 @@ export function countActiveFilters(filters) {
 
 const toNumber = (value) => (value === '' || value === null || value === undefined ? null : Number(String(value).replace(/[,\s₱]/g, '')));
 
+/** Apply the filters to one job (the job objects come from useJobs). */
 export function jobMatchesFilters(job, filters) {
   if (filters.workTypes.length && !filters.workTypes.includes(job.work_type)) return false;
   if (filters.employmentTypes.length && !filters.employmentTypes.includes(job.employment_type)) return false;
   if (filters.experienceLevel && job.experience_level !== filters.experienceLevel) return false;
   if (filters.category && job.job_category !== filters.category) return false;
 
+  // Salary: keep jobs whose posted range overlaps the requested range.
   const wantMin = toNumber(filters.salaryMin);
   const wantMax = toNumber(filters.salaryMax);
   if (wantMin !== null || wantMax !== null) {
     const jobMin = toNumber(job.salary_min);
     const jobMax = toNumber(job.salary_max);
-    if (jobMin === null && jobMax === null) return false;
+    if (jobMin === null && jobMax === null) return false; // no salary posted
     const low = jobMin ?? jobMax;
     const high = jobMax ?? jobMin;
     if (wantMin !== null && high < wantMin) return false;
@@ -53,7 +57,8 @@ export function jobMatchesFilters(job, filters) {
     if (job.match === null || job.match === undefined || Number(job.match) < Number(filters.minMatch)) return false;
   }
 
-  if (filters.hideUnmetRequirements && job.matchAnalysis) {
+  if (filters.hideUnmetRequirements) {
+    if (!job.matchAnalysis) return false;
     const unmet = (job.matchAnalysis.requirements || [])
       .some((row) => row.source === 'requirement' && row.status === 'missing');
     if (unmet) return false;
@@ -68,6 +73,7 @@ const Chevron = () => (
 );
 
 export const FilterModal = ({ onClose, isDarkMode = true, value = DEFAULT_JOB_FILTERS, onApply }) => {
+  // Edit a draft; the job list only changes when "Apply filters" is pressed.
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState('');
   const set = (key, next) => setDraft((current) => ({ ...current, [key]: next }));
@@ -83,6 +89,8 @@ export const FilterModal = ({ onClose, isDarkMode = true, value = DEFAULT_JOB_FI
   }, [onClose]);
 
   const apply = () => {
+    const salaryError = validateSalary(draft.salaryMin, 'Minimum salary') || validateSalary(draft.salaryMax, 'Maximum salary');
+    if (salaryError) { setError(salaryError); return; }
     const min = toNumber(draft.salaryMin);
     const max = toNumber(draft.salaryMax);
     if ((min !== null && (!Number.isFinite(min) || min < 0)) || (max !== null && (!Number.isFinite(max) || max < 0))) {
@@ -105,18 +113,18 @@ export const FilterModal = ({ onClose, isDarkMode = true, value = DEFAULT_JOB_FI
   const hint = `text-[11px] mt-1.5 leading-snug ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`;
 
   return (
-    <div aria-labelledby="modal-headline" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 transition-opacity duration-200" role="dialog">
+    <div aria-labelledby="modal-headline" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-2 transition-opacity duration-200 sm:p-6" role="dialog">
       <div className={`fixed inset-0 backdrop-blur-sm transition-opacity ${isDarkMode ? 'bg-[#04080e]/75' : 'bg-slate-900/30'}`} onClick={onClose}></div>
 
-      <div className={`relative w-full max-w-4xl border rounded-2xl shadow-2xl overflow-hidden z-10 my-auto transform transition-all duration-200 ${isDarkMode ? 'bg-[#0d1622] border-[#1b2b3b]' : 'bg-white border-slate-200'}`}>
-        <div className={`flex items-center justify-between px-6 py-4 border-b ${isDarkMode ? 'border-[#182635]' : 'border-slate-100'}`}>
+      <div className={`relative z-10 my-auto flex max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border shadow-2xl transition-all duration-200 ${isDarkMode ? 'bg-[#0d1622] border-[#1b2b3b]' : 'bg-white border-slate-200'}`}>
+        <div className={`flex items-center justify-between border-b px-4 py-4 sm:px-6 ${isDarkMode ? 'border-[#182635]' : 'border-slate-100'}`}>
           <h2 className={`font-sans text-base font-semibold tracking-wide ${isDarkMode ? 'text-white' : 'text-slate-900'}`} id="modal-headline">Filters</h2>
           <button onClick={onClose} aria-label="Close filters" className={`p-1 rounded-lg transition-colors ${isDarkMode ? 'text-slate-400 hover:text-white hover:bg-[#1a2838]' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'}`} type="button">
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
           </button>
         </div>
 
-        <div className="p-6 space-y-6 max-h-[70vh] overflow-y-auto">
+        <div className="min-h-0 space-y-6 overflow-y-auto p-4 sm:p-6">
           <div>
             <h3 className={`text-xs font-semibold tracking-wider mb-4 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Standard filters</h3>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -209,7 +217,7 @@ export const FilterModal = ({ onClose, isDarkMode = true, value = DEFAULT_JOB_FI
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <p className={`text-xs font-semibold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Hide jobs with unmet requirements</p>
-                    <p className={`text-[11px] mt-0.5 leading-snug ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Hides jobs where the AI found no evidence on your resume for at least one listed requirement</p>
+                    <p className={`text-[11px] mt-0.5 leading-snug ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Hides jobs with a missing listed requirement or no current match analysis</p>
                   </div>
                   <button
                     type="button"

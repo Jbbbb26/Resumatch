@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../hooks/useAuth';
+import { rememberReturnPath } from '../../data/services/returnPath';
 
+// Shown when a signed-out visitor tries an action that needs an account
+// (apply, save, see their match). Sign in / Create account bring them back here.
 export function SignInPrompt({ title, message, onClose, isDarkMode = false }) {
-  const { rememberReturnPath } = useAuth();
   const navigate = useNavigate();
   const signInRef = useRef(null);
 

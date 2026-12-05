@@ -1,4 +1,4 @@
-import { jobTextOnly } from './services/jobText';
+import { jobTextOnly } from './services/jobText.js';
 export const DEGREE_LEVELS = [
   'High school',
   'Vocational',
@@ -96,10 +96,12 @@ export const createEmptyLanguage = () => ({
 
 export function createApplicationForm(profile = {}) {
   const resume = profile.resume_data || {};
-  const education = resume.education || profile.education || [];
-  const skills = profile.skills || resume.skills || [];
-  const languages = resume.languages || profile.languages || [];
-  const qualifications = resume.qualifications || profile.qualifications || [];
+  const objectRows = (items) => Array.isArray(items) ? items.filter((item) => item && typeof item === 'object') : [];
+  const education = objectRows(resume.education || profile.education);
+  const skills = Array.isArray(resume.skills) ? resume.skills : (profile.skills || []);
+  const rawLanguages = resume.languages || profile.languages;
+  const languages = Array.isArray(rawLanguages) ? rawLanguages.filter(Boolean) : [];
+  const qualifications = objectRows(resume.qualifications || profile.qualifications);
 
   return {
     fullName: [profile.firstName, profile.lastName].filter(Boolean).join(' '),
@@ -107,7 +109,7 @@ export function createApplicationForm(profile = {}) {
     phone: profile.phone || '',
     location: profile.location || '',
     profileUrl: resume.links?.linkedin || resume.links?.portfolio || '',
-    summary: profile.summary || resume.summary || resume.professionalSummary || '',
+    summary: resume.summary ?? resume.professionalSummary ?? profile.summary ?? '',
     education: education.length
       ? education.map((item) => ({
           degreeLevel: item.degreeLevel || item.degree || '',
@@ -123,7 +125,8 @@ export function createApplicationForm(profile = {}) {
     })),
     skills: (Array.isArray(skills) ? skills : [])
       .map((skill) => typeof skill === 'string' ? skill : skill?.name)
-      .filter(Boolean)
+      .filter((skill) => typeof skill === 'string' && skill.trim())
+      .map((skill) => skill.trim())
       .slice(0, 15),
     languages: languages.length
       ? languages.map((item) => ({
@@ -136,8 +139,13 @@ export function createApplicationForm(profile = {}) {
   };
 }
 
+/**
+ * @typedef {{ id: string, recruiter_id: string, title: string, company_name: string, location: string, work_type: string, employment_type: string, description: string, requirements: string, created_at: string, hiring_status: 'open'|'closed', is_archived: boolean, match: number|null }} Job
+ * @typedef {{ fullName: string, email: string, phone: string, location: string, profileUrl: string, summary: string, education: Array<object>, qualifications: Array<object>, skills: string[], languages: Array<object>, yearsExperience: string|number, coverNote: string }} ApplicantDetails
+ */
+
 export function getCandidateSkills(profile) {
-  const values = profile?.skills || profile?.resume_data?.skills || [];
+  const values = Array.isArray(profile?.resume_data?.skills) ? profile.resume_data.skills : (profile?.skills || []);
   return (Array.isArray(values) ? values : [])
     .map((value) => typeof value === 'string' ? value.trim() : value?.name?.trim())
     .filter(Boolean);

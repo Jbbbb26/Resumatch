@@ -1,5 +1,6 @@
 /* Tailwind's base styles shrink images; map tiles must keep their exact size. */
 .rm-map img.leaflet-tile,
+.rm-map canvas.leaflet-heatmap-layer,
 .rm-map .leaflet-marker-icon,
 .rm-map .leaflet-marker-shadow {
   max-width: none !important;
@@ -19,13 +20,18 @@
   align-items: center;
   justify-content: center;
   border-radius: 9999px;
-  background: rgba(234, 96, 54, 0.92);
+  background: rgb(234, 96, 54);
+  background-clip: border-box;
   border: 2px solid #fff;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.35);
   color: #fff;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+}
+.rm-count-icon.rm-count-selected span {
+  border-color: #1b2a5c;
+  box-shadow: 0 0 0 5px rgba(234, 96, 54, 0.3), 0 4px 12px rgba(15, 23, 42, 0.4);
 }
 
 .rm-popup { min-width: 190px; font-size: 12px; color: #334155; }

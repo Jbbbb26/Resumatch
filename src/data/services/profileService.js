@@ -1,5 +1,4 @@
 import { supabase } from '../../../supabaseClient.js';
-import { apiFetch } from './apiClient.js';
 
 const RESUME_BUCKET = 'resumes';
 
@@ -47,8 +46,3 @@ export const uploadResume = (fileName, file) => supabase.storage
 export const downloadResume = (fileName) => supabase.storage.from(RESUME_BUCKET).download(fileName);
 
 export const removeResumeFiles = (names) => supabase.storage.from(RESUME_BUCKET).remove(names);
-
-export const parseResume = (userId, fileName) => apiFetch('/api/parse-resume', {
-  method: 'POST',
-  body: JSON.stringify({ userId, fileName }),
-});

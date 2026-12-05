@@ -1,3 +1,10 @@
+/**
+ * @typedef {'applied'|'screening'|'interview'|'offer'|'hired'|'rejected'} PipelineStage
+ * @typedef {{ id: number|string, application_id: string, from_stage: PipelineStage|null, to_stage: PipelineStage, changed_by: string|null, changed_at: string, note: string|null }} StageHistory
+ * @typedef {{ id: string, stage: PipelineStage, stage_updated_at: string, rejection_reason: string|null, notes: string|null, status: string, match_score: number|null, applied_at: string, candidate_id: string, job_id: string, job_postings: Object, candidate_profiles: Object }} PipelineApplication
+ */
+
+/** @type {{ id: PipelineStage, label: string, color: string }[]} */
 export const PIPELINE_STAGES = [
   { id: 'applied', label: 'Applied', color: 'blue' },
   { id: 'screening', label: 'Screening', color: 'orange' },
@@ -16,12 +23,34 @@ export const STATUS_BY_STAGE = {
   rejected: 'Rejected',
 };
 
-// One ranking rule everywhere (Review, dashboard top match, pipeline columns):
-// the match score saved when the candidate applied, highest first; earlier application wins a tie.
-export const rankingScore = (application) => Number(application?.match_score) || 0;
+const ACTIVE_STAGE_ORDER = ['applied', 'screening', 'interview', 'offer', 'hired'];
 
-export const compareByRanking = (a, b) => (rankingScore(b) - rankingScore(a))
-  || (new Date(a?.applied_at || 0) - new Date(b?.applied_at || 0));
+export function stageTransitionError(currentStage, nextStage, status) {
+  const current = String(currentStage || '').toLowerCase();
+  const next = String(nextStage || '').toLowerCase();
+  if (!PIPELINE_STAGES.some((stage) => stage.id === next)) return 'Choose a valid pipeline stage.';
+  if (current === next) return null;
+  if (['withdrawn', 'withdraw', 'rejected', 'hired'].includes(String(status || '').toLowerCase()) || current === 'rejected' || current === 'hired') {
+    return 'This application is closed and cannot move to another stage.';
+  }
+  if (next === 'rejected') return null;
+  if (ACTIVE_STAGE_ORDER.indexOf(next) <= ACTIVE_STAGE_ORDER.indexOf(current)) {
+    return 'Applicants can only move forward in the pipeline.';
+  }
+  return null;
+}
+
+export const availableNextStages = (application) => PIPELINE_STAGES.filter((stage) =>
+  stage.id !== application.stage && !stageTransitionError(application.stage, stage.id, application.status));
+
+export const terminalMessageStatus = (application) => {
+  const status = String(application?.status || '').toLowerCase();
+  const stage = String(application?.stage || '').toLowerCase();
+  if (status === 'withdrawn' || status === 'withdraw') return 'Withdrawn';
+  if (status === 'rejected' || stage === 'rejected') return 'Rejected';
+  if (status === 'hired' || stage === 'hired') return 'Hired';
+  return null;
+};
 
 export const normalizePipelineStage = (application) => {
   const stage = application.stage?.toLowerCase();

@@ -2,14 +2,14 @@ export function PipelineToolbar({ jobs, filters, onFilterChange, isDarkMode }) {
   const inputClass = `rounded-xl border px-3 py-2.5 text-sm outline-none transition-colors focus:border-[#ea6036] focus-visible:ring-2 focus-visible:ring-[#ea6036]/30 ${isDarkMode ? 'border-white/10 bg-[#0a121c] text-white' : 'border-slate-300 bg-white text-slate-900'}`;
   return (
     <div className={`mb-5 flex flex-wrap items-end gap-3 rounded-2xl border p-4 ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-white shadow-sm'}`}>
-      <label className="flex min-w-[190px] flex-1 flex-col gap-1.5">
+      <label className="flex w-full min-w-0 flex-1 flex-col gap-1.5 sm:min-w-[190px]">
         <span className={`text-xs font-bold uppercase tracking-wider ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>Job listing</span>
         <select value={filters.jobId} onChange={(event) => onFilterChange('jobId', event.target.value)} className={inputClass}>
           <option value="all">All jobs</option>
           {jobs.map((job) => <option key={job.id} value={job.id}>{job.title}{job.hiring_status === 'closed' ? ' (Closed)' : ''}{job.is_archived ? ' (Archived)' : ''}</option>)}
         </select>
       </label>
-      <label className="flex min-w-[220px] flex-[2] flex-col gap-1.5">
+      <label className="flex w-full min-w-0 flex-[2] flex-col gap-1.5 sm:min-w-[220px]">
         <span className={`text-xs font-bold uppercase tracking-wider ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>Candidate search</span>
         <input
           type="search"
@@ -19,7 +19,7 @@ export function PipelineToolbar({ jobs, filters, onFilterChange, isDarkMode }) {
           className={inputClass}
         />
       </label>
-      <label className="flex min-w-[130px] flex-1 flex-col gap-1.5">
+      <label className="flex w-full min-w-0 flex-1 flex-col gap-1.5 sm:min-w-[130px]">
         <span className={`text-xs font-bold uppercase tracking-wider ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>Minimum match</span>
         <select value={filters.minMatch} onChange={(event) => onFilterChange('minMatch', Number(event.target.value))} className={inputClass}>
           <option value={0}>Any</option>

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Alex Rivera - Resume Parser Test</title>
+  <style>
+    @page { size: A4; margin: 18mm 20mm; }
+    * { box-sizing: border-box; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #17233c; font-size: 10.5pt; line-height: 1.43; margin: 0; }
+    h1 { font-size: 25pt; margin: 0 0 2mm; color: #122545; letter-spacing: -0.5px; }
+    .subtitle { color: #40617c; font-size: 12pt; margin-bottom: 4mm; }
+    .contact { border-top: 1px solid #b8c8d6; border-bottom: 1px solid #b8c8d6; padding: 3mm 0; margin-bottom: 6mm; }
+    h2 { color: #125b86; font-size: 11.5pt; text-transform: uppercase; letter-spacing: 1px; margin: 6mm 0 2mm; border-bottom: 1px solid #d5e0ea; padding-bottom: 1mm; }
+    .item { margin-bottom: 4mm; page-break-inside: avoid; }
+    .role { font-weight: bold; font-size: 11pt; }
+    .meta { color: #52677e; }
+    ul { margin: 1.5mm 0 0 5mm; padding-left: 4mm; }
+    li { margin: 0 0 1mm; }
+    p { margin: 0; }
+    .skills { line-height: 1.7; }
+    .test-note { font-size: 8.5pt; color: #718096; margin-top: 8mm; }
+  </style>
+</head>
+<body>
+  <h1>Alex Rivera</h1>
+  <div class="subtitle">Junior Full Stack Developer</div>
+  <div class="contact">Quezon City, Metro Manila &nbsp;|&nbsp; +63 917 000 1234 &nbsp;|&nbsp; alex.rivera@example.com</div>
+
+  <h2>Professional Summary</h2>
+  <p>Software developer with two years of experience building React interfaces and Node.js services. Comfortable with REST APIs, PostgreSQL, automated tests, and collaborative Git workflows.</p>
+
+  <h2>Work Experience</h2>
+  <div class="item">
+    <div class="role">Junior Software Developer</div>
+    <div class="meta">Northstar Digital Solutions | 2024 - 2026</div>
+    <ul>
+      <li>Built accessible React screens for an applicant tracking product used by hiring teams.</li>
+      <li>Developed Node.js REST APIs and PostgreSQL queries for search and profile features.</li>
+      <li>Added Jest tests and reviewed pull requests through Git.</li>
+    </ul>
+  </div>
+  <div class="item">
+    <div class="role">Web Development Intern</div>
+    <div class="meta">Cedar Labs | 2023 - 2023</div>
+    <ul>
+      <li>Implemented responsive HTML, CSS, and JavaScript components.</li>
+      <li>Documented API behavior and fixed interface bugs with the engineering team.</li>
+    </ul>
+  </div>
+
+  <h2>Education</h2>
+  <div class="item">
+    <div class="role">Bachelor of Science in Computer Science</div>
+    <div class="meta">Metro Manila Technical College | 2020 - 2024</div>
+  </div>
+
+  <h2>Technical Skills</h2>
+  <p class="skills">JavaScript &nbsp;·&nbsp; React &nbsp;·&nbsp; Node.js &nbsp;·&nbsp; PostgreSQL &nbsp;·&nbsp; REST APIs &nbsp;·&nbsp; Git &nbsp;·&nbsp; Jest &nbsp;·&nbsp; HTML &nbsp;·&nbsp; CSS</p>
+
+  <p class="test-note">Fictional test resume for ResuMatch parser verification.</p>
+</body>
+</html>

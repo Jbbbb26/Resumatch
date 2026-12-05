@@ -1,0 +1,71 @@
+{
+  "job": "Customer Support Specialist - Full Match Test",
+  "candidate": "Maya Torres (fictional test data)",
+  "score": 98,
+  "coverage": 0.971,
+  "overallSimilarity": 0.915,
+  "requirements": [
+    {
+      "text": "Resolve customer tickets with Zendesk and record each solution in a knowledge base.",
+      "source": "requirement",
+      "weight": 1,
+      "similarity": 0.835,
+      "credit": 0.913,
+      "status": "met",
+      "matchMethod": "embedding",
+      "evidence": "CUSTOMER SUPPORT SPECIALIST - FULL MATCH TEST: RESOLVE CUSTOMER TICKETS WITH ZENDESK AND RECORD EACH SOLUTION IN A KNOWLEDGE BASE.",
+      "evidenceType": "experience"
+    },
+    {
+      "text": "Answer customer questions by email and live chat with clear, polite responses.",
+      "source": "requirement",
+      "weight": 1,
+      "similarity": 0.877,
+      "credit": 1,
+      "status": "met",
+      "matchMethod": "embedding",
+      "evidence": "CUSTOMER SUPPORT SPECIALIST - FULL MATCH TEST: ANSWER CUSTOMER QUESTIONS BY EMAIL AND LIVE CHAT WITH CLEAR, POLITE RESPONSES.",
+      "evidenceType": "experience"
+    },
+    {
+      "text": "Track response-time targets and escalate complex product issues to the support lead.",
+      "source": "requirement",
+      "weight": 1,
+      "similarity": 0.882,
+      "credit": 1,
+      "status": "met",
+      "matchMethod": "embedding",
+      "evidence": "CUSTOMER SUPPORT SPECIALIST - FULL MATCH TEST: TRACK RESPONSE-TIME TARGETS AND ESCALATE COMPLEX PRODUCT ISSUES TO THE SUPPORT LEAD.",
+      "evidenceType": "experience"
+    }
+  ],
+  "parsedResume": {
+    "experience": [
+      {
+        "title": "CUSTOMER SUPPORT SPECIALIST - FULL MATCH TEST",
+        "company": "EXAMPLE SUPPORT LAB",
+        "startDate": "2023",
+        "endDate": "2026",
+        "responsibilities": [
+          "RESOLVE CUSTOMER TICKETS WITH ZENDESK AND RECORD EACH SOLUTION IN A KNOWLEDGE BASE.",
+          "ANSWER CUSTOMER QUESTIONS BY EMAIL AND LIVE CHAT WITH CLEAR, POLITE RESPONSES.",
+          "TRACK RESPONSE-TIME TARGETS AND ESCALATE COMPLEX PRODUCT ISSUES TO THE SUPPORT LEAD."
+        ]
+      }
+    ],
+    "education": [],
+    "skills": [
+      "ZENDESK",
+      "CUSTOMER SUPPORT",
+      "LIVE CHAT",
+      "EMAIL SUPPORT",
+      "TICKET MANAGEMENT",
+      "KNOWLEDGE BASE",
+      "SERVICE TARGETS",
+      "ISSUE ESCALATION"
+    ],
+    "originalFileName": "full-match-test-resume-uppercase.pdf",
+    "phone": "+63 917 000 5678",
+    "location": "QUEZON CITY, METRO MANILA"
+  }
+}

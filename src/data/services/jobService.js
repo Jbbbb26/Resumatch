@@ -1,7 +1,7 @@
 import { supabase } from '../../../supabaseClient.js';
 import { apiFetch } from './apiClient.js';
 
-const JOB_SELECT = 'id,recruiter_id,title,location,work_type,employment_type,experience_level,job_category,salary_min,salary_max,description,requirements,created_at,status,hiring_status,is_archived';
+const JOB_SELECT = 'id,recruiter_id,title,location,work_type,employment_type,experience_level,job_category,salary_min,salary_max,description,requirements,required_skills,preferred_skills,created_at,status,hiring_status,is_archived';
 
 export const listActiveJobs = (jobId) => {
   let query = supabase

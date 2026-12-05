@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { PIPELINE_STAGES } from '../../data/pipelineStages';
 import { useApplicantLocations, useLocationGroups } from '../../hooks/useApplicantLocations';
 import { LocationHeatmap } from '../components/LocationHeatmap';
@@ -25,7 +25,6 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
   const [showHeat, setShowHeat] = useState(true);
   const [showMarkers, setShowMarkers] = useState(true);
   const [showUnmapped, setShowUnmapped] = useState(false);
-  const mapRef = useRef(null);
   const { groups, unmapped, total, mapped } = useLocationGroups(applicants, { jobId, stage, days, groupBy });
 
   const card = `rounded-2xl border p-5 ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-white shadow-sm'}`;
@@ -57,9 +56,9 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
       </header>
 
       <section className={`${card} flex flex-wrap items-end gap-3`} aria-label="Filters">
-        <label className={`flex flex-col gap-1 text-xs font-semibold ${muted}`}>
+        <label className={`flex w-full min-w-0 flex-col gap-1 text-xs font-semibold sm:w-auto ${muted}`}>
           Job
-          <select value={jobId} onChange={(event) => setJobId(event.target.value)} className={`${select} min-w-[200px]`}>
+          <select value={jobId} onChange={(event) => setJobId(event.target.value)} className={`${select} w-full min-w-0 sm:min-w-[200px]`}>
             <option value="all">All jobs</option>
             {jobs.map((job) => <option key={job.id} value={job.id}>{job.title}{job.is_archived ? ' (archived)' : ''}</option>)}
           </select>
@@ -102,7 +101,7 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
         </div>
       ) : (
         <>
-          <section className="grid grid-cols-2 gap-4 lg:grid-cols-4" aria-label="Summary">
+          <section className="grid grid-cols-1 gap-3 min-[380px]:grid-cols-2 lg:grid-cols-4" aria-label="Summary">
             {stats.map((stat) => (
               <div key={stat.label} className={card}>
                 <p className={`text-xs font-semibold uppercase tracking-wide ${muted}`}>{stat.label}</p>
@@ -123,7 +122,7 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
                   <input type="checkbox" checked={showMarkers} onChange={(event) => setShowMarkers(event.target.checked)} className="accent-[#ea6036]" /> Counts
                 </label>
               </div>
-              <LocationHeatmap ref={mapRef} groups={groups} isDarkMode={isDarkMode} showHeat={showHeat} showMarkers={showMarkers} />
+              <LocationHeatmap groups={groups} isDarkMode={isDarkMode} showHeat={showHeat} showMarkers={showMarkers} />
               <p className={`mt-2 text-xs ${muted}`}>Click a bubble for details. Click the map first to zoom with your mouse wheel.</p>
             </section>
 
@@ -140,8 +139,7 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
                 <ol className="max-h-[440px] space-y-1 overflow-y-auto pr-1">
                   {groups.map((group, index) => (
                     <li key={group.key}>
-                      <button type="button" onClick={() => mapRef.current?.focus(group.key)}
-                        className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors ${isDarkMode ? 'hover:bg-white/5' : 'hover:bg-slate-50'}`}>
+                      <div className="w-full rounded-xl px-3 py-2.5 text-left">
                         <div className="flex items-baseline gap-2">
                           <span className={`w-5 shrink-0 text-xs font-bold ${muted}`}>{index + 1}</span>
                           <span className={`min-w-0 flex-1 truncate text-sm font-semibold ${heading}`}>{group.name}</span>
@@ -155,7 +153,7 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
                           <span className={`whitespace-nowrap text-[11px] ${muted}`}>{group.recent} last 30 days</span>
                         </div>
                         <p className={`ml-7 mt-0.5 truncate text-[11px] ${muted}`}>{group.detail}</p>
-                      </button>
+                      </div>
                     </li>
                   ))}
                 </ol>
@@ -168,26 +166,14 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
                     {showUnmapped ? 'Hide' : 'Show'} {unmappedCount} applicant{unmappedCount === 1 ? '' : 's'} not on the map
                   </button>
                   {showUnmapped && (
-                    <>
-                      <ul className={`mt-3 space-y-3 text-xs ${muted}`}>
-                        {unmapped.map((item) => (
-                          <li key={item.label}>
-                            <div className="flex justify-between gap-3 font-semibold">
-                              <span className="truncate">{item.label}</span><span>{item.count}</span>
-                            </div>
-                            <ul className="mt-1 space-y-1.5">
-                              {item.applicants.map((applicant) => (
-                                <li key={applicant.id} className={`rounded-lg px-3 py-2 ${isDarkMode ? 'bg-white/5' : 'bg-slate-50'}`}>
-                                  <span className={`block font-semibold ${heading}`}>{applicant.name}</span>
-                                  <span className="block truncate">{applicant.jobTitle}{applicant.email ? ` · ${applicant.email}` : ''}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          </li>
-                        ))}
-                      </ul>
-                      <p className={`mt-3 text-xs italic ${muted}`}>Applicants need a recognised Philippine location to appear on the map.</p>
-                    </>
+                    <ul className={`mt-2 space-y-1 text-xs ${muted}`}>
+                      {unmapped.map((item) => (
+                        <li key={item.label} className="flex justify-between gap-3">
+                          <span className="truncate">{item.label}</span><span className="font-semibold">{item.count}</span>
+                        </li>
+                      ))}
+                      <li className="pt-1 italic">Locations outside the Philippines or not recognised are listed here.</li>
+                    </ul>
                   )}
                 </div>
               )}

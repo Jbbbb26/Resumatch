@@ -1,54 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAuth } from '../../hooks/useAuth';
-import { useProfileData } from '../../hooks/useProfileData';
-import { createApplicationForm } from '../../data/applicationForm';
-
-const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
-const emailLooksValid = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || ''));
-const phoneLooksValid = (value) => /^\+?[0-9\s().-]{7,20}$/.test(String(value || '').trim());
-
-function buildApplicationSnapshot(profile, authUser, resumeFile) {
-  const resumeData = profile?.resume_data && typeof profile.resume_data === 'object'
-    ? profile.resume_data : {};
-  const populatedProfile = {
-    ...profile,
-    email: authUser?.email || profile?.email || '',
-    skills: Array.isArray(profile?.skills) && profile.skills.length ? profile.skills : (resumeData.skills || []),
-    education: Array.isArray(profile?.education) && profile.education.length ? profile.education : (resumeData.education || []),
-  };
-  const base = createApplicationForm(populatedProfile);
-  const fullName = base.fullName.trim() || String(authUser?.user_metadata?.full_name || authUser?.user_metadata?.name || '').trim();
-  const education = Array.isArray(base.education) ? base.education.filter((entry) =>
-    hasText(String(entry.degreeLevel || '')) || hasText(String(entry.fieldOfStudy || '')) || hasText(String(entry.school || ''))
-  ) : [];
-
-  return {
-    ...base,
-    fullName,
-    education,
-    languages: (base.languages || []).filter((entry) => hasText(String(entry.language || ''))),
-    qualifications: (base.qualifications || []).filter((entry) => hasText(String(entry.name || ''))),
-    experience: Array.isArray(resumeData.experience) ? resumeData.experience : [],
-    resumeBucket: resumeFile ? 'resumes' : null,
-    resumeFilePath: resumeFile?.name || null,
-    resumeFileName: resumeFile?.name || null,
-  };
-}
-
-function getMissingInformation(details) {
-  const missing = [];
-  if (!hasText(details.fullName)) missing.push('Full name');
-  if (!emailLooksValid(details.email)) missing.push('Valid email');
-  if (!phoneLooksValid(details.phone)) missing.push('Valid phone number');
-  if (!hasText(details.location)) missing.push('Location');
-  if (!details.resumeFilePath) missing.push('Uploaded resume');
-  if (!details.education?.some((entry) => hasText(String(entry.school || '')) &&
-    (hasText(String(entry.degreeLevel || '')) || hasText(String(entry.fieldOfStudy || ''))))) {
-    missing.push('Education');
-  }
-  if (!details.skills?.length) missing.push('Skills');
-  return missing;
-}
+import { supabase } from '../../../supabaseClient.js';
+import { buildApplicationSnapshot, getMissingInformation } from '../../data/applicationSnapshot';
+import { resolveActiveResume } from '../../data/activeResume';
+import { fetchMatchAnalyses } from '../../data/services/jobService';
+import { matchSnapshotFromAnalysis } from '../../data/applicationMatchSnapshot';
+import { MatchAnalysis } from './MatchAnalysis';
 
 function CheckIcon({ good }) {
   return good ? (
@@ -58,10 +14,13 @@ function CheckIcon({ good }) {
   );
 }
 
-export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, submitError, onSubmit, onClose, onEditProfile }) {
-  const { getAuthUser } = useAuth();
-  const { getCandidateProfileFields, listResumeFiles } = useProfileData();
+/**
+ * Quick Apply: read the candidate's latest saved profile and resume, then let them
+ * explicitly confirm before sending the reviewed details to the application API.
+ */
+export function ApplicationFormModal({ job, isDarkMode, isSubmitting, submitError, onSubmit, onClose, onEditProfile }) {
   const [snapshot, setSnapshot] = useState(null);
+  const [reviewAnalysis, setReviewAnalysis] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [localError, setLocalError] = useState('');
@@ -77,29 +36,39 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
     setLoadError('');
     setLocalError('');
     setConsent(false);
+    setReviewAnalysis(null);
     try {
-      const { data: auth, error: authError } = await getAuthUser();
+      const { data: auth, error: authError } = await supabase.auth.getUser();
       if (authError) throw authError;
       const authUser = auth?.user;
       if (!authUser) throw new Error('Sign in to continue your application.');
 
-      const { data: freshProfile, error: profileError } = await getCandidateProfileFields(authUser.id);
+      const { data: freshProfile, error: profileError } = await supabase
+        .from('candidate_profiles')
+        .select('*')
+        .eq('id', authUser.id)
+        .maybeSingle();
       if (profileError) throw profileError;
+      if (!freshProfile) throw new Error('Your saved candidate profile is unavailable.');
 
-      const { data: objects, error: storageError } = await listResumeFiles(`${authUser.id}-resume.`);
-      if (storageError) throw new Error(`Could not check the uploaded resume: ${storageError.message}`);
-      const uploaded = (objects || [])
-        .filter((file) => file.name?.startsWith(`${authUser.id}-resume.`))
-        .sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0))[0];
-      // Only the private file path is saved; links are signed when someone opens the resume.
-      setSnapshot(buildApplicationSnapshot(freshProfile || profile || {}, authUser, uploaded || null));
+      const { file: resumeFile, error: storageError } = await resolveActiveResume(supabase, authUser.id, freshProfile);
+      if (storageError) throw new Error('Could not check the uploaded resume. Try again.');
+      const currentSnapshot = buildApplicationSnapshot(freshProfile, authUser, resumeFile);
+      setSnapshot(currentSnapshot);
+      if (getMissingInformation(currentSnapshot).length === 0) {
+        const { analyses, error: analysisError } = await fetchMatchAnalyses([job.id]);
+        if (analysisError || !matchSnapshotFromAnalysis(analyses[job.id])) {
+          throw new Error(analysisError || 'Could not load your match analysis. Try again.');
+        }
+        setReviewAnalysis(analyses[job.id]);
+      }
     } catch (error) {
       setLoadError(error?.message || 'Could not retrieve your saved candidate information.');
       setSnapshot(null);
     } finally {
       setIsLoading(false);
     }
-  }, [getAuthUser, getCandidateProfileFields, listResumeFiles, profile]);
+  }, [job.id]);
 
   useEffect(() => { loadApplicant(); }, [loadApplicant]);
 
@@ -123,12 +92,12 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
   }, [requestClose]);
 
   const missing = useMemo(() => snapshot ? getMissingInformation(snapshot) : [], [snapshot]);
-  const ready = Boolean(snapshot && !isLoading && !loadError && missing.length === 0);
+  const ready = Boolean(snapshot && reviewAnalysis && !isLoading && !loadError && missing.length === 0);
   const details = [
-    { label: 'Personal information', complete: !!snapshot && !missing.some((item) => ['Full name', 'Valid email', 'Valid phone number', 'Location'].includes(item)),
+    { label: 'Personal information', complete: !!snapshot && !missing.some((item) => ['Full name', 'Valid email', 'Valid phone number', 'Location', 'Valid portfolio URL'].includes(item)),
       detail: snapshot ? `${snapshot.fullName || 'Name missing'} · ${snapshot.email || 'Email missing'}` : 'Not loaded' },
-    { label: 'Uploaded resume', complete: !!snapshot?.resumeFilePath,
-      detail: snapshot?.resumeFileName || 'No resume found' },
+    { label: 'Uploaded resume', complete: !!(snapshot?.resumeFilePath || snapshot?.resumeFileUrl),
+      detail: snapshot?.resumeFileName || (snapshot?.resumeFileUrl ? 'Saved resume link' : 'No resume found') },
     { label: 'Education', complete: !!snapshot && !missing.includes('Education'),
       detail: snapshot?.education?.length ? `${snapshot.education.length} education entry/entries` : 'No education found' },
     { label: 'Skills', complete: !!snapshot?.skills?.length,
@@ -140,7 +109,7 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
     pendingRef.current = true;
     setLocalError('');
     try {
-      const result = await onSubmit({ ...snapshot });
+      const result = await onSubmit(snapshot, consent, matchSnapshotFromAnalysis(reviewAnalysis));
       if (result?.success === false) setLocalError(result.error || 'Application could not be submitted.');
     } catch (error) {
       setLocalError(error?.message || 'Application could not be submitted.');
@@ -154,6 +123,7 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
     if (onEditProfile) {
       onEditProfile();
     } else {
+      // Standalone Job Details page: return to the Candidate Dashboard and open profile.
       window.location.assign('/candidate-dashboard#edit-profile');
     }
   };
@@ -205,8 +175,18 @@ export function ApplicationFormModal({ job, profile, isDarkMode, isSubmitting, s
                   <p><span className="font-bold">Phone:</span> {snapshot.phone || 'Not provided'}</p>
                   <p><span className="font-bold">Location:</span> {snapshot.location || 'Not provided'}</p>
                   {snapshot.education?.length > 0 && <p><span className="font-bold">Education:</span> {snapshot.education.map((item) => [item.degreeLevel, item.fieldOfStudy, item.school].filter(Boolean).join(' · ')).join('; ')}</p>}
-                  <p className="mt-2">Your saved profile details, education, skills, and resume reference will be included in the application. The resume file itself is not duplicated.</p>
+                  <p className="mt-2">Your saved profile details, education, skills, and resume reference will be included in the application. The PDF shared with this application is preserved when you update your profile.</p>
                 </div>
+              )}
+
+              {reviewAnalysis && (
+                <MatchAnalysis
+                  job={{ id: `quick-apply-${job.id}`, matchAnalysis: reviewAnalysis }}
+                  candidateSkills={snapshot.skills}
+                  isDarkMode={isDarkMode}
+                  title={`Why ${reviewAnalysis.score}%?`}
+                  className={`rounded-xl border p-4 ${card}`}
+                />
               )}
 
               {missing.length > 0 && (

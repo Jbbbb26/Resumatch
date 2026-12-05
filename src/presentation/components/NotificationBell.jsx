@@ -19,6 +19,10 @@ const TYPE_STYLE = {
   status_changed: { color: 'bg-[#4fa784]', path: 'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z' },
 };
 
+/**
+ * Header bell with unread badge and a dropdown of recent notifications.
+ * onSelect(notification) lets the page open the related screen.
+ */
 export function NotificationBell({ userId, isDarkMode, onSelect }) {
   const [isOpen, setIsOpen] = useState(false);
   const ref = useRef(null);

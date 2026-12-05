@@ -1,12 +1,33 @@
 import { supabase } from '../../../supabaseClient.js';
 
-import { ALLOWED_IMAGE_TYPES, MAX_GALLERY_PHOTOS, MAX_LOGO_BYTES, MAX_PHOTO_BYTES, galleryFrom, validateImage } from '../companyMediaRules';
-
-export { ALLOWED_IMAGE_TYPES, MAX_GALLERY_PHOTOS, MAX_LOGO_BYTES, MAX_PHOTO_BYTES, galleryFrom, validateImage };
+// Company logo + gallery stored in the public "company-media" bucket,
+// under <recruiter id>/... (see the company logo/gallery migration).
 export const COMPANY_MEDIA_BUCKET = 'company-media';
+export const MAX_GALLERY_PHOTOS = 5;
+export const MAX_LOGO_BYTES = 2 * 1024 * 1024;
+export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
 const randomId = () => (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+/** Returns an error message, or '' if the file is an acceptable image. */
+export function validateImage(file, maxBytes) {
+  if (!file) return 'Choose an image.';
+  if (!ALLOWED_IMAGE_TYPES.includes(file.type)) return `"${file.name}" isn't a JPG, PNG, WebP or GIF image.`;
+  const extensions = { 'image/jpeg': /\.jpe?g$/i, 'image/png': /\.png$/i, 'image/webp': /\.webp$/i, 'image/gif': /\.gif$/i };
+  if (!extensions[file.type].test(file.name)) return `"${file.name}" does not match its image type.`;
+  if (file.size <= 0 || file.size > maxBytes) return `"${file.name}" must be larger than 0 bytes and no larger than ${Math.round(maxBytes / 1024 / 1024)} MB.`;
+  return '';
+}
+
+/** Normalise stored gallery entries to [{ url, path }]. */
+export function galleryFrom(value) {
+  return (Array.isArray(value) ? value : [])
+    .map((entry) => (typeof entry === 'string' ? { url: entry, path: null } : { url: entry?.url || entry?.src, path: entry?.path || null }))
+    .filter((entry) => typeof entry.url === 'string' && /^https?:\/\//i.test(entry.url))
+    .slice(0, MAX_GALLERY_PHOTOS);
+}
 
 async function uploadImage(userId, file, folder) {
   const path = `${userId}/${folder}${randomId()}.${EXTENSIONS[file.type] || 'img'}`;
@@ -25,6 +46,7 @@ async function removeFiles(paths) {
   if (error) console.warn('Could not delete old company media:', error.message);
 }
 
+// Update the employer row, creating it if it doesn't exist yet.
 async function saveEmployer(user, fields, exists) {
   const request = exists
     ? supabase.from('employers').update(fields).eq('id', user.id)
@@ -54,6 +76,7 @@ export async function removeCompanyLogo(user, { exists, previousPath }) {
   return row;
 }
 
+/** Upload photos (up to the 5-photo limit) and append them to the gallery. */
 export async function addGalleryPhotos(user, files, { exists, current }) {
   const gallery = galleryFrom(current);
   const room = MAX_GALLERY_PHOTOS - gallery.length;
@@ -80,4 +103,16 @@ export async function removeGalleryPhoto(user, photo, { exists, current }) {
   const row = await saveEmployer(user, { gallery_photos: gallery }, exists);
   await removeFiles([photo.path]);
   return row;
+}
+
+/** Persist a new order without changing the photos or their storage objects. */
+export async function reorderGalleryPhotos(user, from, to, { exists, current }) {
+  const gallery = galleryFrom(current);
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0
+    || from >= gallery.length || to >= gallery.length || from === to) {
+    throw new Error('Choose two different photos in the gallery.');
+  }
+  const reordered = [...gallery];
+  reordered.splice(to, 0, reordered.splice(from, 1)[0]);
+  return saveEmployer(user, { gallery_photos: reordered }, exists);
 }
