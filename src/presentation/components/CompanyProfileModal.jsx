@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../../supabaseClient.js';
 import { ShareButton, companyShareUrl } from './ShareButton';
+import { PhLocationSelect } from './PhLocationSelect';
 import { validateLocation, validateOptionalText, validateRequiredText, validateWebUrl } from '../../data/validation';
 import {
   ALLOWED_IMAGE_TYPES, MAX_GALLERY_PHOTOS, MAX_LOGO_BYTES, MAX_PHOTO_BYTES, addGalleryPhotos, galleryFrom, validateImage,
@@ -280,7 +281,7 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
                   <div><label className={labelClass}>Website</label><input type="url" value={companyData.website} onChange={e => updateField('website', e.target.value)} placeholder="https://example.com" maxLength={2048} aria-invalid={Boolean(fieldErrors.website)} className={inputClass} />{fieldErrors.website && <p role="alert" className="mt-1 text-xs text-red-500">{fieldErrors.website}</p>}</div>
                   <div><label className={labelClass}>Industry</label><input value={companyData.industry} onChange={e => updateField('industry', e.target.value)} maxLength={100} className={inputClass} />{fieldErrors.industry && <p className="mt-1 text-xs text-red-500">{fieldErrors.industry}</p>}</div>
                   <div><label className={labelClass}>Company Size</label><input value={companyData.size} onChange={e => updateField('size', e.target.value)} maxLength={50} placeholder="e.g. 51-100" className={inputClass} />{fieldErrors.size && <p className="mt-1 text-xs text-red-500">{fieldErrors.size}</p>}</div>
-                  <div><label className={labelClass}>Primary Location</label><input value={companyData.location} onChange={e => updateField('location', e.target.value)} required maxLength={120} aria-invalid={Boolean(fieldErrors.location)} className={inputClass} />{fieldErrors.location && <p role="alert" className="mt-1 text-xs text-red-500">{fieldErrors.location}</p>}</div>
+                  <div><label className={labelClass}>Primary Location</label><PhLocationSelect value={companyData.location || ''} onChange={(value) => updateField('location', value)} ariaLabel="Primary location" placeholder="Select a city or province" isDarkMode={isDarkMode} invalid={Boolean(fieldErrors.location)} inputClassName={`w-full ${inputClass}`} />{fieldErrors.location && <p role="alert" className="mt-1 text-xs text-red-500">{fieldErrors.location}</p>}</div>
                   <div className="sm:col-span-2"><label className={labelClass}>About the Company</label><textarea rows="5" value={companyData.description} onChange={e => updateField('description', e.target.value)} maxLength={2000} className={`resize-none ${inputClass}`} />{fieldErrors.description && <p className="mt-1 text-xs text-red-500">{fieldErrors.description}</p>}</div>
                 </div>
               ) : (

@@ -10,9 +10,10 @@
 
 import { Webhook } from "https://esm.sh/standardwebhooks@1.0.0";
 import { AUTH_EMAIL_CONTENT, authEmailProblem } from "./authEmailRules.js";
+import { accountEmailDomainProblem } from "./emailDomains.js";
 
 interface AuthHookPayload {
-  user: { email: string };
+  user: { email: string; user_metadata?: { role?: string } };
   email_data: {
     token: string;
     email_action_type: string;
@@ -48,6 +49,12 @@ export async function handleAuthEmail(req: Request): Promise<Response> {
   if (emailProblem) {
     console.error(emailProblem);
     return json({ error: { message: emailProblem } }, 400);
+  }
+  // Also covers sign-ups sent straight to Supabase instead of through the app's form.
+  // Recruiters must sign up with a work email, not a free email service (FR-AUTH-02).
+  if (email_data.email_action_type === "signup") {
+    const domainProblem = accountEmailDomainProblem(user.email, user.user_metadata?.role);
+    if (domainProblem) return json({ error: { http_code: 422, message: domainProblem } }, 422);
   }
   const content = AUTH_EMAIL_CONTENT[email_data.email_action_type as keyof typeof AUTH_EMAIL_CONTENT];
 

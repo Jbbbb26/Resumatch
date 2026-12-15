@@ -1,6 +1,7 @@
 import { jobTextOnly } from './services/jobText.js';
 import { EMPLOYMENT_TYPES, SALARY_MAX_ALLOWED, WORK_TYPES } from './jobOptions.js';
 import { skillTagError } from './jobSkills.js';
+import { accountEmailDomainProblem } from '../../supabase/functions/_shared/emailDomains.js';
 
 const text = (value) => String(value ?? '').trim();
 const hasContent = (value) => /[\p{L}\p{N}]/u.test(text(value));
@@ -28,6 +29,12 @@ export function validateEmail(value) {
   if (!email) return 'Email is required.';
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'Enter a valid email address.';
   return '';
+}
+
+/** Email rules for creating an account or signing in: also refuses temporary inboxes. */
+/** Email for a new or signed-in account. Recruiters need a work email (FR-AUTH-02). */
+export function validateAccountEmail(value, role) {
+  return validateEmail(value) || accountEmailDomainProblem(value, role);
 }
 
 export function validatePhone(value, required = true) {

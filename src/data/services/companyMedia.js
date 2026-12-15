@@ -1,4 +1,5 @@
 import { supabase } from '../../../supabaseClient.js';
+import { uploadWithReadableName } from '../readableFileName.js';
 
 // Company logo + gallery stored in the public "company-media" bucket,
 // under <recruiter id>/... (see the company logo/gallery migration).
@@ -9,7 +10,6 @@ export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
-const randomId = () => (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 /** Returns an error message, or '' if the file is an acceptable image. */
 export function validateImage(file, maxBytes) {
@@ -29,11 +29,11 @@ export function galleryFrom(value) {
     .slice(0, MAX_GALLERY_PHOTOS);
 }
 
-async function uploadImage(userId, file, folder) {
-  const path = `${userId}/${folder}${randomId()}.${EXTENSIONS[file.type] || 'img'}`;
-  const { error } = await supabase.storage.from(COMPANY_MEDIA_BUCKET).upload(path, file, {
-    cacheControl: '31536000', contentType: file.type, upsert: false,
-  });
+// Files are named after the company, e.g. <recruiter id>/gallery/Acme-Corp_Photo_2026-12-13.jpg.
+async function uploadImage(user, file, folder, label) {
+  const { path, error } = await uploadWithReadableName(supabase.storage.from(COMPANY_MEDIA_BUCKET), {
+    folder: `${user.id}${folder}`, name: user.name, label, extension: EXTENSIONS[file.type] || 'img', fallback: 'Company',
+  }, file, { cacheControl: '31536000', contentType: file.type });
   if (error) throw new Error(`Upload failed: ${error.message}`);
   const { data } = supabase.storage.from(COMPANY_MEDIA_BUCKET).getPublicUrl(path);
   return { url: data.publicUrl, path };
@@ -59,7 +59,7 @@ async function saveEmployer(user, fields, exists) {
 export async function uploadCompanyLogo(user, file, { exists, previousPath }) {
   const problem = validateImage(file, MAX_LOGO_BYTES);
   if (problem) throw new Error(problem);
-  const uploaded = await uploadImage(user.id, file, 'logo-');
+  const uploaded = await uploadImage(user, file, '', 'Logo');
   try {
     const row = await saveEmployer(user, { logo_url: uploaded.url, logo_path: uploaded.path }, exists);
     if (previousPath && previousPath !== uploaded.path) await removeFiles([previousPath]);
@@ -89,7 +89,7 @@ export async function addGalleryPhotos(user, files, { exists, current }) {
   const accepted = chosen.slice(0, room);
   const uploaded = [];
   try {
-    for (const file of accepted) uploaded.push(await uploadImage(user.id, file, 'gallery/'));
+    for (const file of accepted) uploaded.push(await uploadImage(user, file, '/gallery', 'Photo'));
     const row = await saveEmployer(user, { gallery_photos: [...gallery, ...uploaded] }, exists);
     return { row, skipped: chosen.length - accepted.length };
   } catch (error) {

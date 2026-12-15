@@ -1,10 +1,15 @@
 import { refreshJobMatches } from './refreshJobMatches.js';
 
+export const matchRefreshRetryDelay = (intervalMs, failures) =>
+  Math.min(intervalMs * 2 ** Math.min(Math.max(failures - 1, 0), 6), 60_000);
+
 export function createMatchRefreshWorker({ supabase, ai, refresh = refreshJobMatches,
   intervalMs = 10_000, heartbeatMs = 30_000, log = console }) {
   let polling = false;
   let stopped = false;
   let timer = null;
+  let consecutivePollFailures = 0;
+  let retryAt = 0;
 
   const rpc = async (name, args) => {
     const { data, error } = await supabase.rpc(name, args);
@@ -54,7 +59,18 @@ export function createMatchRefreshWorker({ supabase, ai, refresh = refreshJobMat
     pollOnce,
     start() {
       if (timer || stopped) return;
-      const poll = () => pollOnce().catch((error) => log.error('Match refresh poll failed:', error));
+      const poll = () => {
+        if (polling || Date.now() < retryAt) return;
+        pollOnce().then(() => {
+          consecutivePollFailures = 0;
+          retryAt = 0;
+        }).catch((error) => {
+          consecutivePollFailures += 1;
+          const delay = matchRefreshRetryDelay(intervalMs, consecutivePollFailures);
+          retryAt = Date.now() + delay;
+          log.error(`Match refresh poll failed; retrying in ${Math.ceil(delay / 1000)}s:`, error);
+        });
+      };
       timer = setInterval(poll, intervalMs);
       timer.unref?.();
       poll();

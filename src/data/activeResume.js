@@ -1,6 +1,17 @@
 import { resumeStoragePath } from './resumeAccess.js';
+import { readableFileStem, uploadWithReadableName } from './readableFileName.js';
 
 export const resumeVersionPrefix = (userId) => 'versions/' + userId + '/';
+
+export const resumeNameStem = (fullName, now = new Date()) => readableFileStem(fullName, 'Resume', now, 'Candidate');
+
+/** Uploads a new, never-overwritten resume version named after the person. Returns { path, error }. */
+export const uploadResumeVersion = (bucket, userId, fullName, body, { now = new Date() } = {}) => uploadWithReadableName(
+  bucket, { folder: resumeVersionPrefix(userId), name: fullName, label: 'Resume', extension: 'pdf', fallback: 'Candidate', now },
+  body, { contentType: 'application/pdf' });
+
+export const profileFullName = (profile) =>
+  [profile?.firstName, profile?.lastName].map((part) => String(part || '').trim()).filter(Boolean).join(' ');
 
 export async function resolveActiveResume(client, userId, profile) {
   if (!profile) return { file: null, error: null };

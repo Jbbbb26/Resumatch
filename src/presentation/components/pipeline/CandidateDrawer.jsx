@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../../../../supabaseClient.js';
-import { PIPELINE_STAGES, getPipelinePerson } from '../../../data/pipelineStages';
+import { getPipelinePerson, historyStageLabel as stageLabel } from '../../../data/pipelineStages';
 import { resumeStoragePath } from '../../../data/resumeAccess';
-
-const stageLabel = (stage) => PIPELINE_STAGES.find((item) => item.id === stage)?.label || stage || 'Unknown';
 
 function formatTimestamp(value) {
   return value ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Date unavailable';
@@ -211,7 +209,7 @@ export function CandidateDrawer({ application, isDarkMode, onClose, onSaveNotes,
               <ol className="space-y-3">
                 {history.map((item) => (
                   <li key={item.id} className={`relative border-l-2 py-1 pl-4 ${isDarkMode ? 'border-white/10' : 'border-slate-200'}`}>
-                    <span className={`absolute -left-[5px] top-2 h-2 w-2 rounded-full ${item.to_stage === 'rejected' ? 'bg-slate-400' : 'bg-[#ea6036]'}`} />
+                    <span className={`absolute -left-[5px] top-2 h-2 w-2 rounded-full ${['rejected', 'withdrawn'].includes(item.to_stage) ? 'bg-slate-400' : 'bg-[#ea6036]'}`} />
                     <div className={`text-sm font-semibold ${heading}`}>{item.from_stage ? `${stageLabel(item.from_stage)} → ` : ''}{stageLabel(item.to_stage)}</div>
                     <time className={`text-xs ${muted}`}>{formatTimestamp(item.changed_at)}</time>
                     {item.note && <p className={`mt-1 text-xs ${muted}`}>{item.note}</p>}
