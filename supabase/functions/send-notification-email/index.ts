@@ -10,7 +10,6 @@
 //   APP_URL                            e.g. https://your-app.vercel.app (links in the email)
 // Optional:
 //   EMAIL_TIMEZONE=Asia/Manila         time zone for interview times
-//   EMAIL_RECRUITER_NOTIFICATIONS=true also email recruiters about new applicants etc.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { buildNotificationEmail, CANDIDATE_EMAIL_TYPES, RECRUITER_EMAIL_TYPES } from "./buildEmail.js";
@@ -41,7 +40,7 @@ Deno.serve(async (req) => {
     return json({ error: "Invalid JSON" }, 400);
   }
 
-  const allowed = [...CANDIDATE_EMAIL_TYPES, "new_message", ...(env("EMAIL_RECRUITER_NOTIFICATIONS") === "true" ? RECRUITER_EMAIL_TYPES : [])];
+  const allowed = [...CANDIDATE_EMAIL_TYPES, ...RECRUITER_EMAIL_TYPES, "new_message"];
   if (!allowed.includes(notification.type)) return json({ skipped: `type ${notification.type} is not emailed` });
 
   const missing = ["EMAILJS_SERVICE_ID", "EMAILJS_PUBLIC_KEY", "EMAILJS_PRIVATE_KEY", "EMAILJS_NOTIFICATION_TEMPLATE_ID", "APP_URL"]
@@ -85,17 +84,22 @@ Deno.serve(async (req) => {
     let application = null;
     let companyName = "";
     let jobTitle = "";
+    let applicantName = "";
     if (notification.application_id) {
       const { data } = await supabase
         .from("applications")
-        .select("candidate_id, status, interview_at, interview_mode, interview_location, interview_notes, candidate_feedback, job_postings(title,recruiter_id)")
+        .select("candidate_id, status, interview_at, interview_mode, interview_location, interview_notes, candidate_feedback, applicant_details, job_postings(title,recruiter_id)")
         .eq("id", notification.application_id)
         .maybeSingle();
       application = data;
       if (CANDIDATE_EMAIL_TYPES.includes(notification.type) && (!data || data.candidate_id !== notification.user_id)) {
         return json({ skipped: "notification is not for this applicant" });
       }
+      applicantName = String((data as any)?.applicant_details?.fullName ?? "").trim();
       const recruiterId = (data as any)?.job_postings?.recruiter_id;
+      if (RECRUITER_EMAIL_TYPES.includes(notification.type) && recruiterId !== notification.user_id) {
+        return json({ skipped: "notification is not for this job's recruiter" });
+      }
       jobTitle = (data as any)?.job_postings?.title ?? "";
       if (recruiterId) {
         const { data: employer } = await supabase.from("employers").select("companyName").eq("id", recruiterId).maybeSingle();
@@ -104,7 +108,7 @@ Deno.serve(async (req) => {
     }
 
     const content = buildNotificationEmail({
-      notification, application, companyName, jobTitle, recipientName,
+      notification, application, companyName, jobTitle, applicantName, recipientName,
       appUrl: env("APP_URL"), timeZone: env("EMAIL_TIMEZONE") || "Asia/Manila",
     });
 

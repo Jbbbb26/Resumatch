@@ -1,6 +1,6 @@
 /**
  * @typedef {'applied'|'screening'|'interview'|'offer'|'hired'|'rejected'} PipelineStage
- * @typedef {{ id: number|string, application_id: string, from_stage: PipelineStage|null, to_stage: PipelineStage, changed_by: string|null, changed_at: string, note: string|null }} StageHistory
+ * @typedef {{ id: number|string, application_id: string, from_stage: PipelineStage|null, to_stage: PipelineStage|'withdrawn', changed_by: string|null, changed_at: string, note: string|null }} StageHistory
  * @typedef {{ id: string, stage: PipelineStage, stage_updated_at: string, rejection_reason: string|null, notes: string|null, status: string, match_score: number|null, applied_at: string, candidate_id: string, job_id: string, job_postings: Object, candidate_profiles: Object }} PipelineApplication
  */
 
@@ -13,6 +13,10 @@ export const PIPELINE_STAGES = [
   { id: 'hired', label: 'Hired', color: 'green' },
   { id: 'rejected', label: 'Rejected', color: 'slate' },
 ];
+
+/** Label for a stage in the history, which also records withdrawals. */
+export const historyStageLabel = (stage) => (stage === 'withdrawn' ? 'Withdrawn'
+  : PIPELINE_STAGES.find((item) => item.id === stage)?.label || stage || 'Unknown');
 
 export const STATUS_BY_STAGE = {
   applied: 'Applied',
@@ -34,14 +38,27 @@ export function stageTransitionError(currentStage, nextStage, status) {
     return 'This application is closed and cannot move to another stage.';
   }
   if (next === 'rejected') return null;
-  if (ACTIVE_STAGE_ORDER.indexOf(next) <= ACTIVE_STAGE_ORDER.indexOf(current)) {
+  const currentIndex = ACTIVE_STAGE_ORDER.indexOf(current);
+  const nextIndex = ACTIVE_STAGE_ORDER.indexOf(next);
+  if (nextIndex <= currentIndex) {
     return 'Applicants can only move forward in the pipeline.';
+  }
+  if (currentIndex !== -1 && nextIndex !== currentIndex + 1) {
+    return `Move applicants one stage at a time. The next stage is ${STATUS_BY_STAGE[ACTIVE_STAGE_ORDER[currentIndex + 1]]}.`;
   }
   return null;
 }
 
 export const availableNextStages = (application) => PIPELINE_STAGES.filter((stage) =>
   stage.id !== application.stage && !stageTransitionError(application.stage, stage.id, application.status));
+
+/** The single stage an application can advance to, or null when it is closed or hired. */
+export const nextPipelineStage = (application) =>
+  availableNextStages(application).find((stage) => stage.id !== 'rejected') || null;
+
+/** Whether the application can still be moved to Rejected. */
+export const canRejectApplication = (application) =>
+  availableNextStages(application).some((stage) => stage.id === 'rejected');
 
 export const terminalMessageStatus = (application) => {
   const status = String(application?.status || '').toLowerCase();
@@ -58,6 +75,13 @@ export const normalizePipelineStage = (application) => {
   const status = application.status?.toLowerCase();
   return PIPELINE_STAGES.some((item) => item.id === status) ? status : 'applied';
 };
+
+/** Brings the recruiter-only details, kept in their own table, onto the application. */
+export const withPrivateDetails = ({ application_private: details, ...application }) => ({
+  ...application,
+  notes: details?.notes ?? null,
+  rejection_reason: details?.rejection_reason ?? null,
+});
 
 export const getPipelinePerson = (application) => {
   const rawProfile = application.candidate_profiles;

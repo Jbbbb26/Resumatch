@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { appliedDateWindow, todayInputValue } from '../../data/appliedDateRange';
 import { PIPELINE_STAGES } from '../../data/pipelineStages';
 import { useApplicantLocations, useLocationGroups } from '../../hooks/useApplicantLocations';
 import { LocationHeatmap } from '../components/LocationHeatmap';
@@ -9,10 +10,11 @@ const GROUP_OPTIONS = [
   { value: 'region', label: 'Region' },
 ];
 const DATE_OPTIONS = [
-  { value: 0, label: 'All time' },
-  { value: 90, label: 'Last 90 days' },
-  { value: 30, label: 'Last 30 days' },
-  { value: 7, label: 'Last 7 days' },
+  { value: '0', label: 'All time' },
+  { value: '90', label: 'Last 90 days' },
+  { value: '30', label: 'Last 30 days' },
+  { value: '7', label: 'Last 7 days' },
+  { value: 'custom', label: 'Custom range' },
 ];
 
 /** Recruiter analytics: where applicants are located, as a heatmap and a ranked list. */
@@ -20,12 +22,17 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
   const { applicants, jobs, loading, error, refetch } = useApplicantLocations(user?.id);
   const [jobId, setJobId] = useState('all');
   const [stage, setStage] = useState('all');
-  const [days, setDays] = useState(0);
+  const [dateRange, setDateRange] = useState('0');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [groupBy, setGroupBy] = useState('city');
   const [showHeat, setShowHeat] = useState(true);
   const [showMarkers, setShowMarkers] = useState(true);
   const [showUnmapped, setShowUnmapped] = useState(false);
-  const { groups, unmapped, total, mapped } = useLocationGroups(applicants, { jobId, stage, days, groupBy });
+  // Recomputed when the inputs change; a preset window is measured from that moment.
+  const dateWindow = useMemo(() => appliedDateWindow({ range: dateRange, from: dateFrom, to: dateTo }), [dateRange, dateFrom, dateTo]);
+  const { groups, unmapped, total, mapped } = useLocationGroups(applicants, { jobId, stage, dateWindow, groupBy });
+  const today = todayInputValue();
 
   const card = `rounded-2xl border p-5 ${isDarkMode ? 'border-white/5 bg-[#121b27]' : 'border-slate-200 bg-white shadow-sm'}`;
   const heading = isDarkMode ? 'text-white' : 'text-slate-900';
@@ -33,7 +40,8 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
   const select = `rounded-xl border px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[#ea6036]/40 ${isDarkMode ? 'border-white/10 bg-[#0e1621] text-slate-200' : 'border-slate-200 bg-white text-slate-700'}`;
   const unmappedCount = total - mapped;
   const top = groups[0];
-  const filtersActive = jobId !== 'all' || stage !== 'all' || days !== 0;
+  const dateFilterActive = dateRange === 'custom' ? Boolean(dateFrom || dateTo) : dateRange !== '0';
+  const filtersActive = jobId !== 'all' || stage !== 'all' || dateFilterActive;
 
   const stats = [
     { label: 'Applicants', value: total, hint: filtersActive ? 'Matching your filters' : 'Across all your jobs' },
@@ -72,10 +80,27 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
         </label>
         <label className={`flex flex-col gap-1 text-xs font-semibold ${muted}`}>
           Applied
-          <select value={days} onChange={(event) => setDays(Number(event.target.value))} className={select}>
+          <select value={dateRange} onChange={(event) => setDateRange(event.target.value)} className={select}>
             {DATE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>
+        {dateRange === 'custom' && (
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className={`flex flex-col gap-1 text-xs font-semibold ${muted}`}>
+                From
+                <input type="date" value={dateFrom} max={dateTo || today} onChange={(event) => setDateFrom(event.target.value)}
+                  aria-invalid={Boolean(dateWindow.error)} className={`${select} ${isDarkMode ? '[color-scheme:dark]' : ''}`} />
+              </label>
+              <label className={`flex flex-col gap-1 text-xs font-semibold ${muted}`}>
+                To
+                <input type="date" value={dateTo} min={dateFrom || undefined} max={today} onChange={(event) => setDateTo(event.target.value)}
+                  aria-invalid={Boolean(dateWindow.error)} className={`${select} ${isDarkMode ? '[color-scheme:dark]' : ''}`} />
+              </label>
+            </div>
+            {dateWindow.error && <p role="alert" className="text-xs font-semibold text-red-600">{dateWindow.error}</p>}
+          </div>
+        )}
         <div className={`flex flex-col gap-1 text-xs font-semibold ${muted}`}>
           Group by
           <div className={`inline-flex rounded-xl border p-0.5 ${isDarkMode ? 'border-white/10 bg-[#0e1621]' : 'border-slate-200 bg-slate-100'}`} role="group" aria-label="Group applicants by">
@@ -88,7 +113,7 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
           </div>
         </div>
         {filtersActive && (
-          <button type="button" onClick={() => { setJobId('all'); setStage('all'); setDays(0); }} className="mb-2 text-sm font-semibold text-[#ea6036] hover:underline">
+          <button type="button" onClick={() => { setJobId('all'); setStage('all'); setDateRange('0'); setDateFrom(''); setDateTo(''); }} className="mb-2 text-sm font-semibold text-[#ea6036] hover:underline">
             Clear filters
           </button>
         )}
@@ -172,7 +197,7 @@ export default function LocationAnalyticsPage({ user, isDarkMode }) {
                           <span className="truncate">{item.label}</span><span className="font-semibold">{item.count}</span>
                         </li>
                       ))}
-                      <li className="pt-1 italic">Locations outside the Philippines or not recognised are listed here.</li>
+                      <li className="pt-1 italic">Locations outside the Philippines are not recognised.</li>
                     </ul>
                   )}
                 </div>

@@ -5,7 +5,7 @@ import { jobTextOnly } from '../../data/services/jobText';
 import { TopHeader } from '../components/TopHeader';
 import { ProfileModal } from '../components/ProfileModal';
 import { ApplicationsModal } from '../components/ApplicationsModal';
-import { getCurrentUser, logoutUser } from '../../data/services/authService';
+import { accountRole, getCurrentUser, logoutUser } from '../../data/services/authService';
 import { ShareButton, companyShareUrl } from '../components/ShareButton';
 import { GuestHeader } from '../components/GuestHeader';
 import { fetchPublicCompany, fetchPublicEmployers } from '../../data/services/publicData';
@@ -79,9 +79,9 @@ export default function CompanyProfilePage() {
         name: fullName,
         initials,
         email: authUser.email || '',
-        role: metadata.role,
+        role: accountRole(authUser),
       });
-      if (metadata.role === 'job_seeker') {
+      if (accountRole(authUser) === 'job_seeker') {
         const { count } = await supabase
           .from('applications')
           .select('id', { head: true, count: 'exact' })

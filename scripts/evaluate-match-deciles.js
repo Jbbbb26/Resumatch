@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { configuredGeminiKeys, createGeminiFailover } from '../geminiFailover.js';
-import { EMBEDDING_MODEL, cosine, jobEmbeddingText, jobItems, resumeItems, scoreAnalysis } from '../matchAnalysis.js';
+import { EMBEDDING_MODEL, cosine, jobEmbeddingText, jobItems, resumeItems, resumeJobs, scoreAnalysis } from '../matchAnalysis.js';
 import { generateResumeContent, inspectPdf, interpretReply, RESUME_PARSE_PROMPT } from '../resumeParser.js';
 import { resumeEmbeddingText } from '../embeddingText.js';
 import { explainMatchScore } from '../src/data/matchExplanation.js';
@@ -71,7 +71,7 @@ for (let count = 0; count <= skills.length; count += 1) {
   const evidence = items.map((item) => ({ ...item, vector: vectors.get(item.text) }));
   const resumeText = resumeEmbeddingText(profile);
   const overallSimilarity = cosine(await embed(resumeText), jobVector);
-  const analysis = scoreAnalysis({ requirements, evidence, overallSimilarity });
+  const analysis = scoreAnalysis({ requirements, evidence, overallSimilarity, jobs: resumeJobs(profile) });
   const explanation = explainMatchScore(analysis);
   const coveragePercent = count * 10;
   const scoreFloor = Math.round(0.85 * coveragePercent);

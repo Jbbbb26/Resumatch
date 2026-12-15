@@ -43,7 +43,7 @@ export function EmailPreferencesModal({ userId, onClose, isDarkMode }) {
       </div><button type="button" onClick={onClose} aria-label="Close" className="text-xl opacity-70 hover:opacity-100">×</button></div>
       {loading ? <p role="status" className="py-6 text-sm opacity-70">Loading preferences…</p> : <div className="mt-6 space-y-4">
         {[
-          ['application_emails', 'Application updates', 'Status changes and interview details'],
+          ['application_emails', 'Application updates', 'New applications, withdrawals, status changes and interview details'],
           ['message_emails', 'New messages', 'A notice when someone messages you about an application'],
         ].map(([key, label, description]) => <label key={key} className="flex cursor-pointer items-start justify-between gap-4">
           <span><span className="block text-sm font-semibold">{label}</span><span className="block text-xs opacity-70">{description}</span></span>

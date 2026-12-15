@@ -5,7 +5,8 @@
 //   * Messages never reveal whether an email has an account.
 
 import { createHmac } from 'node:crypto';
-import { validateEmail } from './src/data/validation.js';
+import { ACCOUNT_DELETED_MESSAGE, isAccountDeleted } from './accountStatus.js';
+import { validateAccountEmail } from './src/data/validation.js';
 
 export const LOGIN_LIMITS = Object.freeze({
   emailMaxAttempts: 5,
@@ -32,9 +33,10 @@ const lockedResponse = (res, seconds) => {
  * @param {object} deps
  * @param {object} deps.supabase          service-role client (calls the limiter functions)
  * @param {() => object} deps.createAuthClient  returns a fresh client with no stored session
+ * @param {(email: string) => Promise<string>} [deps.checkEmailDomain]  error message for a domain that cannot receive mail
  * @param {string} deps.secret            used to hash emails/IPs before storing them
  */
-export function createLoginHandler({ supabase, createAuthClient, secret, limits = LOGIN_LIMITS }) {
+export function createLoginHandler({ supabase, createAuthClient, secret, checkEmailDomain = async () => '', limits = LOGIN_LIMITS }) {
   const keyFor = (kind, value) => `${kind}:${createHmac('sha256', secret).update(String(value)).digest('hex')}`;
 
   const recordFailure = async (key, maxAttempts) => {
@@ -52,7 +54,7 @@ export function createLoginHandler({ supabase, createAuthClient, secret, limits 
     if (!email || !password) {
       return res.status(400).json({ success: false, message: 'Enter your email and password.' });
     }
-    const emailError = validateEmail(email);
+    const emailError = validateAccountEmail(email);
     if (emailError || password.length > 1024) {
       return res.status(400).json({ success: false, message: emailError || 'Password is too long.' });
     }
@@ -79,6 +81,11 @@ export function createLoginHandler({ supabase, createAuthClient, secret, limits 
         const lockedSeconds = Math.max(byEmail.lockedSeconds, byIp.lockedSeconds);
         if (lockedSeconds > 0) return lockedResponse(res, lockedSeconds);
 
+        // Explain a mistyped domain. Only checked after a failed sign-in: an account
+        // that signs in has already confirmed its address.
+        const domainError = await checkEmailDomain(email);
+        if (domainError) return res.status(422).json({ success: false, message: domainError });
+
         const left = byEmail.attemptsLeft;
         return res.status(401).json({
           success: false,
@@ -93,6 +100,9 @@ export function createLoginHandler({ supabase, createAuthClient, secret, limits 
       const { session, user } = data;
       if (!user?.email_confirmed_at) {
         return res.status(403).json({ success: false, message: 'Confirm your email with the six-digit code before signing in.' });
+      }
+      if (await isAccountDeleted(supabase, user.id)) {
+        return res.status(403).json({ success: false, message: ACCOUNT_DELETED_MESSAGE });
       }
       return res.json({
         success: true,

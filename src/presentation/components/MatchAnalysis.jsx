@@ -35,7 +35,10 @@ function RequirementRow({ row, isDarkMode, whose = 'your' }) {
           <p className={`mt-1 text-xs leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
             <span className="font-semibold">{status.label}</span>
             {' · '}{row.matchMethod === 'named_skill'
-              ? row.status === 'met' ? `named skill found on ${whose} resume` : `named skill not found on ${whose} resume`
+              ? row.status === 'met' ? `named skill found on ${whose} resume`
+                : row.status === 'partial' ? `related skill found on ${whose} resume` : `named skill not found on ${whose} resume`
+              : row.matchMethod === 'years'
+              ? `${row.yearsFound} of ${row.yearsNeeded} year${row.yearsNeeded === 1 ? '' : 's'}, from the dates of related jobs on ${whose} resume`
               : row.matchMethod === 'explicit'
               ? row.status === 'met' ? `matching qualification found on ${whose} resume` : `related wording found on ${whose} resume`
               : row.status === 'missing'
@@ -119,6 +122,7 @@ export function MatchAnalysis({ job, profile, candidateSkills, isDarkMode, class
               <p className={`text-[11px] font-bold uppercase tracking-wider ${muted}`}>Skill tags at {recruiter ? 'application' : 'review'}</p>
               {[
                 ['Matched skills', skillBreakdown.matched, isDarkMode ? STATUS.met.dark : STATUS.met.light],
+                ['Partly covered by related skills', skillBreakdown.partial, isDarkMode ? STATUS.partial.dark : STATUS.partial.light],
                 ['Missing required skills', skillBreakdown.missing, isDarkMode ? STATUS.missing.dark : STATUS.missing.light],
                 ['Extra skills', skillBreakdown.extra, isDarkMode ? 'border-white/10 bg-white/5 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-700'],
               ].map(([label, tags, tone]) => (

@@ -2,7 +2,7 @@ import { supabase } from '../../../supabaseClient.js';
 
 // Base URL of the Express API (server.js).
 // - Local dev: leave VITE_API_URL empty; vite.config.js proxies /api to http://localhost:3000.
-// - Deployed: set VITE_API_URL to the API service URL (e.g. https://resumatch-api.up.railway.app)
+// - Deployed: set VITE_API_URL to the API service URL (e.g. https://resumatch-api.onrender.com)
 //   BEFORE building, or leave it empty if the server serves the frontend from the same origin.
 export const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 

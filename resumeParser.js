@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { resumeVersionPrefix } from './src/data/activeResume.js';
+import { profileFullName, uploadResumeVersion } from './src/data/activeResume.js';
 // PUT /api/resume: read a candidate's PDF resume with Gemini and fill in
 // their profile. When the resume can't be read, the response says why and what
 // to do next: { success: false, code, message, nextStep, retryable }.
@@ -249,12 +248,11 @@ export function createParseResumeHandler({ supabase, ai }) {
       return res.status(405).json({ success: false, message: 'Use the resume upload endpoint.' });
     }
     const userId = req.user.id;
-    const fileName = resumeVersionPrefix(userId) + randomUUID() + '.pdf';
     let originalFileName;
     try { originalFileName = decodeURIComponent(req.headers['x-resume-filename'] || ''); }
     catch { return fail(res, 'NOT_PDF'); }
     if (!/\.pdf$/i.test(originalFileName) || !Buffer.isBuffer(req.body)) return fail(res, 'NOT_PDF');
-    console.log(`Processing file: ${fileName} for user: ${userId}`);
+    console.log(`Processing resume for user: ${userId}`);
 
     const buffer = req.body;
 
@@ -278,23 +276,22 @@ export function createParseResumeHandler({ supabase, ai }) {
     try {
       // Keep the candidate's personal/social links; they don't come from the resume.
       const { data: existing, error: existingError } = await supabase.from('candidate_profiles')
-        .select('resume_data, phone, location').eq('id', userId).maybeSingle();
+        .select('resume_data, phone, location, firstName, lastName').eq('id', userId).maybeSingle();
       if (existingError) throw existingError;
       if (!existing) throw new Error('Candidate profile is unavailable.');
       const links = existing?.resume_data?.links;
       const displayName = originalFileName.split(/[\\/]/).pop().trim().slice(0, 255);
       const { phone: extractedPhone, location: extractedLocation, ...resumeFields } = structuredData;
       const contact = mergeResumeContact(existing, { phone: extractedPhone, location: extractedLocation });
+      const { path: fileName, error: uploadError } = await uploadResumeVersion(
+        supabase.storage.from('resumes'), userId, profileFullName(existing), buffer);
+      if (uploadError) throw uploadError;
       const resumeData = {
         ...resumeFields,
         activeFile: { name: fileName, metadata: { size: buffer.length } },
         ...(links && { links }),
         ...(displayName && { originalFileName: displayName }),
       };
-
-      const { error: uploadError } = await supabase.storage.from('resumes')
-        .upload(fileName, buffer, { contentType: 'application/pdf', upsert: false });
-      if (uploadError) throw uploadError;
 
       const update = supabase.from('candidate_profiles').update({
         resume_data: resumeData,

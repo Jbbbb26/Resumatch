@@ -1,3 +1,4 @@
+import { accountRole } from './accountRole.js';
 import { resumeEmbeddingText } from './embeddingText.js';
 import { profileValidation } from './src/data/profileValidation.js';
 
@@ -31,7 +32,7 @@ export function validateResumeEdit(body) {
 
 export function createUpdateResumeDataHandler({ supabase, ai }) {
   return async (req, res) => {
-    if (req.user?.user_metadata?.role !== 'job_seeker') {
+    if (accountRole(req.user) !== 'job_seeker') {
       return res.status(403).json({ success: false, message: 'Only candidate accounts can edit a resume.' });
     }
     const error = validateResumeEdit(req.body);

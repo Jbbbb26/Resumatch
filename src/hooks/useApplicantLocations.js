@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
-import { normalizePipelineStage } from '../data/pipelineStages';
-import { REGIONS, resolveLocation } from '../data/phLocations';
+import { apiFetch } from '../data/services/apiClient';
+import { REGIONS } from '../data/phLocations';
+import { isAppliedWithin } from '../data/appliedDateRange';
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/** Applicants for the recruiter's jobs, each with a resolved location. */
+/** Applicants for the recruiter's jobs. The API sends only the city, province or region. */
 export function useApplicantLocations(recruiterId) {
   const [applicants, setApplicants] = useState([]);
   const [jobs, setJobs] = useState([]);
@@ -20,28 +21,12 @@ export function useApplicantLocations(recruiterId) {
       const [jobResult, applicationResult] = await Promise.all([
         supabase.from('job_postings').select('id, title, is_archived')
           .eq('recruiter_id', recruiterId).order('created_at', { ascending: false }),
-        supabase.from('applications')
-          .select('id, job_id, status, stage, applied_at, applicant_details, job_postings!inner(id, title, recruiter_id), candidate_profiles(location)')
-          .eq('job_postings.recruiter_id', recruiterId),
+        apiFetch('/api/applicant-locations'),
       ]);
       if (jobResult.error) throw jobResult.error;
-      if (applicationResult.error) throw applicationResult.error;
+      if (!applicationResult.success) throw new Error(applicationResult.message || 'Unable to load applicant locations.');
       setJobs(jobResult.data || []);
-      setApplicants((applicationResult.data || [])
-        .filter((application) => application.status !== 'Withdrawn')
-        .map((application) => {
-          // The location the candidate gave on the application, else their profile.
-          const rawLocation = String(application.applicant_details?.location || application.candidate_profiles?.location || '').trim();
-          return {
-            id: application.id,
-            jobId: application.job_id,
-            jobTitle: application.job_postings?.title || 'Job',
-            stage: normalizePipelineStage(application),
-            appliedAt: application.applied_at,
-            rawLocation,
-            place: resolveLocation(rawLocation),
-          };
-        }));
+      setApplicants(applicationResult.data || []);
     } catch (loadError) {
       console.error('Applicant location load error:', loadError);
       setError(loadError.message || 'Unable to load applicant locations.');
@@ -76,22 +61,23 @@ const groupOf = (place, groupBy) => {
 
 /**
  * Filter applicants and group them by city, province or region.
+ * `dateWindow` is { start, end } from appliedDateWindow (applied-date filter).
  * Returns { groups (largest first), unmapped, total, mapped }.
  */
-export function useLocationGroups(applicants, { jobId, stage, days, groupBy }) {
+export function useLocationGroups(applicants, { jobId, stage, dateWindow, groupBy }) {
+  const { start = null, end = null } = dateWindow || {};
   return useMemo(() => {
     const now = Date.now();
-    const since = days ? now - days * DAY : null;
     const filtered = applicants.filter((applicant) =>
       (jobId === 'all' || applicant.jobId === jobId)
       && (stage === 'all' || applicant.stage === stage)
-      && (!since || new Date(applicant.appliedAt).getTime() >= since));
+      && isAppliedWithin(applicant.appliedAt, { start, end }));
 
     const groups = new Map();
     const unmapped = new Map();
     for (const applicant of filtered) {
       if (!applicant.place) {
-        const label = applicant.rawLocation || 'No location given';
+        const label = applicant.hasLocation ? 'Location not recognised' : 'No location given';
         unmapped.set(label, (unmapped.get(label) || 0) + 1);
         continue;
       }
@@ -111,5 +97,5 @@ export function useLocationGroups(applicants, { jobId, stage, days, groupBy }) {
       total: filtered.length,
       mapped,
     };
-  }, [applicants, jobId, stage, days, groupBy]);
+  }, [applicants, jobId, stage, start, end, groupBy]);
 }

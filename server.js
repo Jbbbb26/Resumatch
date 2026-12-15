@@ -3,16 +3,20 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
-import { analyzeJobsForCandidate, jobEmbeddingText } from './matchAnalysis.js';
+import { analyzeJobsForCandidate, jobEmbeddingText, matchErrorResponse } from './matchAnalysis.js';
 import { EXPERIENCE_LEVELS, JOB_CATEGORIES, SALARY_MAX_ALLOWED } from './src/data/jobOptions.js';
 import { validateJobFields, validateSalary } from './src/data/validation.js';
 import { normalizeSkillTags } from './src/data/jobSkills.js';
 import dns from 'node:dns';
+import { ACCOUNT_DELETED_MESSAGE, isAccountDeleted } from './accountStatus.js';
 import { createLoginHandler } from './loginLimiter.js';
+import { createEmailDomainCheck } from './emailDomainCheck.js';
+import { createApplicantLocationsHandler } from './applicantLocations.js';
 import { createParseResumeHandler } from './resumeParser.js';
 import { createUpdateResumeDataHandler } from './resumeData.js';
 import { createMatchRefreshWorker } from './matchRefreshWorker.js';
 import { createSubmitApplicationHandler } from './submitApplication.js';
+import { accountRole, createClaimRoleHandler } from './accountRole.js';
 import { paginationParams } from './src/data/pagination.js';
 
 // Prefer IPv4 when a host has both IPv4 and IPv6 addresses. Flaky home IPv6
@@ -22,7 +26,7 @@ dns.setDefaultResultOrder('ipv4first');
 dotenv.config();
 
 const app = express();
-// Behind Railway's proxy: trust one hop so req.ip is the visitor's real address
+// Behind Render's proxy: trust one hop so req.ip is the visitor's real address
 // (used by the sign-in attempt limits). Override with TRUST_PROXY if needed.
 app.set('trust proxy', Number.isNaN(Number(process.env.TRUST_PROXY)) ? process.env.TRUST_PROXY : Number(process.env.TRUST_PROXY ?? 1));
 // CORS: only the frontend origins listed in CORS_ORIGINS may call the API.
@@ -32,6 +36,13 @@ app.set('trust proxy', Number.isNaN(Number(process.env.TRUST_PROXY)) ? process.e
 const allowedOrigins = (process.env.CORS_ORIGINS || '').split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean);
 const isAllowedOrigin = (origin) => allowedOrigins.some((allowed) =>
   allowed.startsWith('*.') ? new URL(origin).hostname.endsWith(allowed.slice(1)) : origin === allowed);
+
+// Log every request: method, path, status and duration (no headers or bodies).
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on('finish', () => console.log(`${req.method} ${req.originalUrl.split('?')[0]} ${res.statusCode} ${Date.now() - start}ms`));
+  next();
+});
 
 app.use(cors({
   origin: (origin, callback) => {
@@ -44,7 +55,7 @@ app.use(express.json());
 const REQUIRED_ENV = ['SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'GEMINI_API_KEY'];
 const missingEnv = REQUIRED_ENV.filter((name) => !process.env[name]);
 if (missingEnv.length) {
-  console.error(`Missing environment variables: ${missingEnv.join(', ')}. Set them in Railway > Variables (or .env locally).`);
+  console.error(`Missing environment variables: ${missingEnv.join(', ')}. Set them in Render > Environment (or .env locally).`);
   process.exit(1);
 }
 
@@ -65,11 +76,19 @@ const requireUser = async (req, res, next) => {
   if (error || !data?.user) return res.status(401).json({ success: false, message: 'Your session has expired. Please sign in again.' });
   if (!data.user.email_confirmed_at) return res.status(403).json({ success: false, message: 'Confirm your email before using this account.' });
 
+  try {
+    if (await isAccountDeleted(supabase, data.user.id)) return res.status(403).json({ success: false, message: ACCOUNT_DELETED_MESSAGE });
+  } catch (statusError) {
+    console.error('Account status error:', statusError?.message || statusError);
+    return res.status(503).json({ success: false, message: 'Your account could not be checked. Please try again shortly.' });
+  }
+
   req.user = data.user;
   next();
 };
 
-const requireRecruiter = (req, res, next) => req.user?.user_metadata?.role === 'recruiter'
+// The role comes from app_metadata, which only the server can write (see accountRole.js).
+const requireRecruiter = (req, res, next) => accountRole(req.user) === 'recruiter'
   ? next() : res.status(403).json({ success: false, message: 'Only recruiter accounts can manage jobs.' });
 const JOB_FIELDS = ['title', 'location', 'work_type', 'employment_type', 'description', 'requirements'];
 const SKILL_FIELDS = ['required_skills', 'preferred_skills'];
@@ -121,15 +140,30 @@ const embedJob = async (job) => {
   });
   return embeddingResult.embeddings[0].values;
 };
-// Health check (Railway uses this to know the deploy is up).
+// Root page; Render checks /api/health (below) to know the deploy is up.
 app.get('/', (req, res) => res.send('ResuMatch API is running.'));
 app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+// Sign-up calls this first, so a mistyped or disposable address (or, for a recruiter,
+// a free email service) is refused before a code is sent to it. The Auth email hook
+// applies the same rules to sign-ups that skip this check.
+const checkEmailDomain = createEmailDomainCheck();
+app.post('/api/check-email', async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email : '';
+  const role = req.body?.role === 'recruiter' ? 'recruiter' : undefined;
+  const message = await checkEmailDomain(email, role);
+  return message ? res.status(422).json({ success: false, message }) : res.json({ success: true });
+});
+
+// Google sign-up: sets the account's role once, after the work-email check.
+app.post('/api/account/role', requireUser, createClaimRoleHandler({ supabase, checkEmailDomain }));
 
 // Email + password sign-in with attempt limits (see loginLimiter.js).
 // A fresh client is used per request so a user's session never replaces the
 // service-role key on the shared `supabase` client.
 app.post('/api/login', createLoginHandler({
   supabase,
+  checkEmailDomain,
   secret: process.env.LOGIN_HASH_SECRET || process.env.SUPABASE_SERVICE_KEY,
   createAuthClient: () => createClient(
     process.env.SUPABASE_URL,
@@ -236,7 +270,8 @@ app.patch('/api/jobs/:id/archive', requireUser, requireRecruiter, async (req, re
 });
 
 app.patch('/api/jobs/:id/restore', requireUser, requireRecruiter, async (req, res) => {
-  return updateOwnedJob(req, res, { is_archived: false, archived_at: null }, 'Restore Job');
+  // A restored listing is always open again, even if it was closed before it was archived.
+  return updateOwnedJob(req, res, { is_archived: false, archived_at: null, hiring_status: 'open', closed_at: null }, 'Restore Job');
 });
 
 app.patch('/api/jobs/:id/hiring-status', requireUser, requireRecruiter, async (req, res) => {
@@ -317,12 +352,13 @@ app.put('/api/jobs/:id', requireUser, requireRecruiter, async (req, res) => {
 const parseResume = createParseResumeHandler({ supabase, ai });
 app.put('/api/resume', requireUser, express.raw({ type: 'application/pdf', limit: 10 * 1024 * 1024 }), parseResume);
 app.put('/api/resume-data', requireUser, createUpdateResumeDataHandler({ supabase, ai }));
+app.get('/api/applicant-locations', requireUser, requireRecruiter, createApplicantLocationsHandler({ supabase }));
 app.post('/api/applications', requireUser, createSubmitApplicationHandler({ supabase, ai }));
 
 // Per-requirement match analysis for the signed-in candidate (see matchAnalysis.js).
 // Body: { jobIds: string[] } (max 25). Returns { success, data: { [jobId]: analysis } }.
 app.post('/api/match-analysis', requireUser, async (req, res) => {
-  if (req.user?.user_metadata?.role !== 'job_seeker') {
+  if (accountRole(req.user) !== 'job_seeker') {
     return res.status(403).json({ success: false, message: 'Only candidate accounts have match analysis.' });
   }
   const jobIds = [...new Set(Array.isArray(req.body?.jobIds) ? req.body.jobIds : [])]
@@ -335,7 +371,8 @@ app.post('/api/match-analysis', requireUser, async (req, res) => {
     res.json({ success: true, data });
   } catch (error) {
     console.error('Match Analysis Error:', error.message, '\n  cause:', error.cause?.cause || error.cause || 'none');
-    res.status(500).json({ success: false, message: error.message || 'Could not analyse your match.' });
+    const { status, message } = matchErrorResponse(error);
+    res.status(status).json({ success: false, message });
   }
 });
 

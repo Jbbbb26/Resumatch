@@ -8,12 +8,14 @@ import {
   verifyPasswordResetOtp,
   updatePassword,
   getCurrentUser,        
-  updateUserMetadata,    
+  claimAccountRole,
+  accountRole,
   createPublicProfile
 } from '../../data/services/authService'; 
 import AppIcon from '../../../assets/Icon.png';
 import { peekReturnPath, takeReturnPath } from '../../data/services/returnPath';
 import { validateEmail, validatePassword } from '../../data/validation';
+import { accountEmailDomainProblem } from '../../../supabase/functions/_shared/emailDomains.js';
 
 // The server enforces sign-in cooldowns. This only remembers the countdown in
 // this browser so it survives a page refresh.
@@ -86,7 +88,7 @@ export default function Login() {
       const returnTo = peekReturnPath();
       
       if (response.success && response.data) {
-        let userRole = response.data.user_metadata?.role;
+        let userRole = accountRole(response.data);
         const authIntent = sessionStorage.getItem('authIntent');
         const intendedRole = sessionStorage.getItem('intendedRole');
 
@@ -98,10 +100,26 @@ export default function Login() {
             setVerifying(false);
             return;
           } else {
+            // Recruiters need a work email, not a free email service (FR-AUTH-02).
+            const emailProblem = accountEmailDomainProblem(response.data.email, intendedRole);
+            if (emailProblem) {
+              await logoutUser();
+              sessionStorage.clear();
+              setError(emailProblem);
+              setVerifying(false);
+              return;
+            }
             const googleName = response.data.user_metadata?.full_name || response.data.user_metadata?.name || '';
             
-            await updateUserMetadata({ role: intendedRole });
-            
+            const claimed = await claimAccountRole(intendedRole);
+            if (!claimed.success) {
+              await logoutUser();
+              sessionStorage.clear();
+              setError(claimed.message);
+              setVerifying(false);
+              return;
+            }
+
             await createPublicProfile(response.data.id, response.data.email, intendedRole, googleName);
             
             userRole = intendedRole; 
@@ -176,7 +194,7 @@ export default function Login() {
       setLoading(false);
     } else {
       clearLock();
-      const userRole = response.data.user?.user_metadata?.role;
+      const userRole = accountRole(response.data.user);
       navigate(takeReturnPath(userRole));
     }
   };

@@ -1,15 +1,17 @@
 import { supabase } from '../../../supabaseClient.js';
 import { apiFetch } from './apiClient.js';
-import { validateEmail, validateName, validatePassword, validateRequiredText } from '../validation.js';
+import { validateAccountEmail, validateEmail, validateName, validatePassword, validateRequiredText } from '../validation.js';
 import { clearCandidateProfileCache } from '../candidateProfileCache.js';
 
 export const registerUser = async (email, password, role, fullName, companyName) => {
   try {
-    const inputError = validateEmail(email) || validateName(fullName) || validatePassword(password)
+    const inputError = validateAccountEmail(email, role) || validateName(fullName) || validatePassword(password)
       || (role === 'recruiter' ? validateRequiredText(companyName, 'Company name', 120) : '');
     if (inputError || !['recruiter', 'job_seeker'].includes(role)) {
       return { success: false, message: inputError || 'Choose an account type.' };
     }
+    const emailCheck = await apiFetch('/api/check-email', { method: 'POST', body: JSON.stringify({ email: email.trim(), role }) });
+    if (!emailCheck?.success) return { success: false, message: emailCheck?.message || 'Could not check this email address. Please try again.' };
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password: password,
@@ -103,6 +105,8 @@ export const loginWithGoogle = async (redirectToPath = '/candidate-dashboard') =
         // Works locally (http://localhost:5173) and on Vercel. Add both URLs under
         // Supabase > Authentication > URL Configuration > Redirect URLs.
         redirectTo: `${window.location.origin}${redirectToPath}`,
+        // Always show Google's account chooser instead of reusing the last account.
+        queryParams: { prompt: 'select_account' },
       }
     });
 
@@ -171,17 +175,20 @@ export const createPublicProfile = async (userId, email, role, fullName = '') =>
   }
 };
 
-export const updateUserMetadata = async (metadata) => {
-  try {
-    const { data, error } = await supabase.auth.updateUser({
-      data: metadata
-    });
-    
-    if (error) throw error;
-    return { success: true, data };
-  } catch (error) {
-    return { success: false, message: error.message };
-  }
+// The account's role (job_seeker or recruiter). It is read from app_metadata, which
+// only the server can write; user_metadata can be changed by the user, so it is not used.
+export const accountRole = (user) => {
+  const role = user?.app_metadata?.role;
+  return role === 'job_seeker' || role === 'recruiter' ? role : null;
+};
+
+// Google sign-up: asks the API to set the new account's role (once), then refreshes
+// the session so it carries the role.
+export const claimAccountRole = async (role) => {
+  const result = await apiFetch('/api/account/role', { method: 'POST', body: JSON.stringify({ role }) });
+  if (!result?.success) return { success: false, message: result?.message || 'Your account could not be set up.' };
+  await supabase.auth.refreshSession();
+  return { success: true, data: result.data };
 };
 export const sendPasswordResetOtp = async (email) => {
   try {
