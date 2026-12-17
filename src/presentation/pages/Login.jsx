@@ -101,7 +101,7 @@ export default function Login() {
             return;
           } else {
             // Recruiters need a work email, not a free email service (FR-AUTH-02).
-            const emailProblem = accountEmailDomainProblem(response.data.email, intendedRole);
+            const emailProblem = accountEmailDomainProblem(response.data.email, intendedRole, { supabaseUrl: import.meta.env.VITE_SUPABASE_URL });
             if (emailProblem) {
               await logoutUser();
               sessionStorage.clear();

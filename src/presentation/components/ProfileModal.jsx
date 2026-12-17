@@ -244,8 +244,8 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
         method: 'PUT',
         headers: { 'Content-Type': 'application/pdf', 'X-Resume-Filename': encodeURIComponent(file.name) },
         body: file,
-        // The server gives up on the AI after 45 s; this covers a stalled connection.
-        timeoutMs: 58_000,
+        // The server gives up on the AI after 25 s; this covers a stalled connection.
+        timeoutMs: 32_000,
       });
       if (!result.success) {
         if (result.code === 'TIMEOUT') {

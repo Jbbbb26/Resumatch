@@ -31,7 +31,6 @@ loginLimiter.js            Sign-in attempt limits
 resumeParser.js            Resume reading with Gemini
 supabase/                  Migrations, Edge Functions and setup guide (supabase/README.md)
 scripts/                   One-off maintenance scripts
-tests/                     Node tests (npm test)
 ```
 
 The server imports `src/data/jobOptions.js`, so the job options stay the same in the
@@ -44,7 +43,6 @@ browser and the API.
 | `npm run dev` | API on :3000 and Vite on :5173 (calls to `/api` are proxied) |
 | `npm run build` | Production frontend build into `dist/` |
 | `npm start` | Start the API (`node server.js`) |
-| `npm test` | Run the tests |
 | `npm run seed:demo -- --dry-run` | Check the demo data offline (no network) |
 | `npm run seed:demo -- --project <ref>` | Reset and reseed demo data in the Supabase project `<ref>` |
 | `npm run seed:demo -- --project <ref> --reset` | Remove the demo data only |
@@ -90,11 +88,10 @@ Candidates can correct parsed experience, education, skills, headline, and summa
 
 ### Acceptance evidence and remaining validation
 
-- Automated test: 100% requirement coverage and 0.60 whole-vector similarity yields 94 (`tests/matchAnalysis.test.js`).
-- Automated tests cover invalid resume extraction, immutable active PDF handling, manual edits refreshing embeddings, skill tags, and job edit recomputation. Run `npm test` and `npm run build`.
+- The `tests/` folder was removed from the repository on 16 December 2026, so there is no `npm test` suite now. Check changes with `npm run build` and on staging.
 - The job skill tag and durable refresh queue migrations (`supabase/migrations/20261204180200_job_skill_tags.sql` and `supabase/migrations/20261204180300_durable_match_refresh.sql`) were applied and verified on both the CLI-linked Resumatch project and StagingResumatch, which the local `.env` uses. The CLI link and `.env` target differ: always check the target project before applying a migration or deploying the API. Application code has not been deployed.
 - The reviewed-application and job-publishing migrations (`supabase/migrations/20261204180000_reviewed_applications.sql` and `supabase/migrations/20261204180100_publish_and_validate.sql`) are now applied and their key RPC, permissions, column, and trigger verified on StagingResumatch. This verifies schema availability, not an end-to-end application or publish transaction. The applicant heatmap gets only a city, province or region from `GET /api/applicant-locations`; the typed location and other application details stay on the server, so deploy the API before the frontend.
 - The minimum match and unmet-requirement filters now page through the candidate's stored analyses in the database. `supabase/migrations/20261204180700_scored_job_search.sql` is applied on StagingResumatch; apply it to any other project before using them there. When either AI filter is set, jobs without a current stored analysis are omitted. The recruiter skill groups use the analysis and applicant skills saved when Quick Apply was submitted.
 - Run `node scripts/evaluate-match-deciles.js` to check all 11 synthetic requirement-coverage levels with the production embedding model. Run `node scripts/resume-acceptance.js <labeled-manifest.json>` for parser precision, recall, and separate parse/embedding timings. Add `--enforce` only with at least 30 labeled valid PDFs. The example manifest has fictional standard and two-column resumes plus a corrupt PDF; regenerate the latter two with `scripts/generate-resume-acceptance-fixtures.py`. A live run extracted every labeled field from both valid PDFs (micro precision and recall 1.00) and rejected the corrupt file. Parsing plus resume embedding took 6.10 seconds for the standard PDF and 4.67 seconds for the two-column PDF. Earlier standard PDF runs took 5.3 and 31.6 seconds. These few synthetic samples cannot establish the BRD's 90% precision target.
-- NFRAIMATCH02 requires **parsing and matching together** in under five seconds. The local checker measures only PDF inspection, Gemini parsing, and resume embedding, so its result is a lower bound. The 6.10-second standard run already exceeds the target before matching, upload, database, or HTTP time. Full end-to-end staging measurements and a product decision on this latency target are required before sign-off. NFRAIMATCH03 (1,000 application matches/minute) also needs a representative staging load test; the queue and worker are durable but do not prove throughput.
+- NFRAIMATCH02 requires **parsing and matching together** in under five seconds. Since 17 December 2026 resumes are read with `gemini-3.5-flash-lite` (backup `gemini-3.1-flash-lite`); `gemini-3.6-flash` took 55–225 seconds per resume and often did not answer. Through the server's upload handler, four demo resumes took 2.1–3.0 seconds for reading plus embedding; upload, HTTP and the database save are not included, so measure end to end on staging before sign-off. A read that runs past 25 seconds stops with a retryable error. NFRAIMATCH03 (1,000 application matches/minute) also needs a representative staging load test; the queue and worker are durable but do not prove throughput.
 - Staging acceptance still needs real uploads of standard, two-column, and corrupt PDFs, with saved fields checked against the source and the database result. Scanned PDFs are explicitly outside the detailed AI Matching scope; test one to confirm the error/UX path, without counting it toward standard text PDF precision.

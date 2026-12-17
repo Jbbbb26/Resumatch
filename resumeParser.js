@@ -8,12 +8,18 @@ import { validateLocation, validatePhone } from './src/data/validation.js';
 import { resumeEmbeddingText } from './embeddingText.js';
 
 export const MAX_RESUME_BYTES = 10 * 1024 * 1024;
-const PARSE_MODEL = 'gemini-3.6-flash';
-const FALLBACK_PARSE_MODEL = 'gemini-3.5-flash-lite';
+// Measured 17 Dec 2026 on a demo resume: gemini-3.5-flash-lite read it in
+// 1.2-1.8 s; gemini-3.6-flash took 55-225 s for the same result (and often did
+// not answer a one-line prompt within 20 s), which broke the 5-second target.
+const PARSE_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_PARSE_MODEL = 'gemini-3.1-flash-lite';
+const PARSE_CONFIG = { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } };
+// One model call may take this long before the other model is tried.
+export const PARSE_ATTEMPT_TIMEOUT_MS = 12_000;
 const EMBEDDING_MODEL = 'gemini-embedding-2';
 // Reading (and retrying) must finish well inside the 60-second requirement;
 // past this the candidate gets a clear error and can try again.
-export const RESUME_AI_DEADLINE_MS = 45_000;
+export const RESUME_AI_DEADLINE_MS = 25_000;
 
 export const RESUME_ERRORS = Object.freeze({
   FILE_MISSING: {
@@ -125,14 +131,16 @@ export function withDeadline(task, ms = RESUME_AI_DEADLINE_MS) {
   ]).finally(() => clearTimeout(timer));
 }
 
-/** Try another PDF-capable model when the primary model is at capacity. */
-export async function generateResumeContent(ai, contents) {
+/** Try another PDF-capable model when the main one is busy, missing or too slow. */
+export async function generateResumeContent(ai, contents, attemptMs = PARSE_ATTEMPT_TIMEOUT_MS) {
+  const attempt = (model) => withDeadline(() => ai.models.generateContent({ model, contents, config: PARSE_CONFIG }), attemptMs);
   try {
-    return await ai.models.generateContent({ model: PARSE_MODEL, contents });
+    return await attempt(PARSE_MODEL);
   } catch (error) {
-    if (classifyAiError(error) !== 'READER_BUSY' && Number(error?.status) !== 404) throw error;
-    console.warn(`Resume model ${PARSE_MODEL} unavailable (${error?.status || 'unknown status'}); trying ${FALLBACK_PARSE_MODEL}.`);
-    return withRetries(() => ai.models.generateContent({ model: FALLBACK_PARSE_MODEL, contents }), 2);
+    const slow = error instanceof ResumeReadError && error.code === 'READER_SLOW';
+    if (!slow && classifyAiError(error) !== 'READER_BUSY' && Number(error?.status) !== 404) throw error;
+    console.warn(`Resume model ${PARSE_MODEL} ${slow ? 'too slow' : `unavailable (${error?.status || 'unknown status'})`}; trying ${FALLBACK_PARSE_MODEL}.`);
+    return withRetries(() => attempt(FALLBACK_PARSE_MODEL), 2);
   }
 }
 

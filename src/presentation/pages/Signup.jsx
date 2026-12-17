@@ -2,7 +2,7 @@ import { useState , useEffect} from 'react';
 import { Link, useNavigate , useLocation} from 'react-router-dom'; 
 import { registerUser, loginWithGoogle } from '../../data/services/authService';
 import AppIcon from '../../../assets/Icon.png';
-import { validateAccountEmail, validateName, validatePassword, validateRequiredText } from '../../data/validation';
+import { freeRecruiterEmailAllowed, validateAccountEmail, validateName, validatePassword, validateRequiredText } from '../../data/validation';
 
 export default function Signup() {
   const navigate = useNavigate(); 
@@ -190,7 +190,7 @@ useEffect(() => {
                 required
                 className="w-full border border-slate-200 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400"
               />
-              {activeRole === 'recruiter' && !fieldErrors.email && <p className="text-xs text-slate-500">Use your company email. Gmail, Yahoo, Outlook and other free email services are not accepted for recruiter accounts.</p>}
+              {activeRole === 'recruiter' && !fieldErrors.email && !freeRecruiterEmailAllowed() && <p className="text-xs text-slate-500">Use your company email. Gmail, Yahoo, Outlook and other free email services are not accepted for recruiter accounts.</p>}
               {fieldErrors.email && <p role="alert" className="text-xs text-red-600">{fieldErrors.email}</p>}
             </div>
 

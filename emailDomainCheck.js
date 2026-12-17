@@ -37,7 +37,7 @@ export function createEmailDomainCheck({ resolver = new Resolver({ timeout: 2000
     const formatError = validateEmail(email);
     if (formatError) return formatError;
     const domain = emailDomain(email);
-    const domainProblem = accountEmailDomainProblem(email, role);
+    const domainProblem = accountEmailDomainProblem(email, role, { supabaseUrl: process.env.SUPABASE_URL });
     if (domainProblem) return domainProblem;
 
     let entry = cache.get(domain);
