@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeForEmbedding } from './embeddingText.js';
 import { otherSkillNames, skillsShowing } from './src/data/skillAliases.js';
+import { stripHiddenBlocks } from './src/data/services/richText.js';
 import { jobSpan, requiredYears, yearsCovered } from './workYears.js';
 
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
@@ -57,7 +58,7 @@ const decodeEntities = (text) => text
   .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'");
 
 export function plainText(value) {
-  return decodeEntities(String(value ?? '')
+  return decodeEntities(stripHiddenBlocks(value)
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
     .replace(/<[^>]+>/g, ' '));

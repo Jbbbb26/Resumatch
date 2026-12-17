@@ -2,9 +2,8 @@ import { useMemo, useState } from 'react';
 import ReactQuill, { Quill } from 'react-quill-new';
 import 'react-quill-new/dist/quill.snow.css';
 import { jobTextOnly } from '../../data/services/jobText';
+import { JOB_FONT_SIZES as FONT_SIZES } from '../../data/services/richText';
 
-// Pixel sizes produce inline font-size styles, so they also appear in candidate job descriptions.
-const FONT_SIZES = ['12px', '14px', '16px', '18px', '20px', '24px', '32px'];
 const SizeStyle = Quill.import('attributors/style/size');
 SizeStyle.whitelist = FONT_SIZES;
 Quill.register(SizeStyle, true);
