@@ -281,12 +281,30 @@ export function createParseResumeHandler({ supabase, ai, deadlineMs = RESUME_AI_
     console.log(`Processing resume for user: ${userId}`);
 
     const buffer = req.body;
+    const bucket = supabase.storage.from('resumes');
+
+    try {
+      const { encrypted } = inspectPdf(buffer);
+      if (encrypted) throw new ResumeReadError('PASSWORD_PROTECTED');
+    } catch (error) {
+      return fail(res, classifyAiError(error), error);
+    }
+
+    // Reading the profile and storing the file don't depend on Gemini's answer, so they run
+    // while Gemini reads the PDF instead of after it. Settles to { ok, existing, fileName } or { ok: false, error }.
+    const storing = (async () => {
+      const { data: existing, error: existingError } = await supabase.from('candidate_profiles')
+        .select('resume_data, phone, location, firstName, lastName').eq('id', userId).maybeSingle();
+      if (existingError) throw existingError;
+      if (!existing) throw new Error('Candidate profile is unavailable.');
+      const { path: fileName, error: uploadError } = await uploadResumeVersion(bucket, userId, profileFullName(existing), buffer);
+      if (uploadError) throw uploadError;
+      return { ok: true, existing, fileName };
+    })().catch((error) => ({ ok: false, error }));
 
     let structuredData;
     let vectorArray;
     try {
-      const { encrypted } = inspectPdf(buffer);
-      if (encrypted) throw new ResumeReadError('PASSWORD_PROTECTED');
       ({ structuredData, vectorArray } = await withDeadline(async () => {
         const response = await generateResumeContent(ai,
           [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
@@ -297,22 +315,21 @@ export function createParseResumeHandler({ supabase, ai, deadlineMs = RESUME_AI_
         return { structuredData: data, vectorArray: vector };
       }, deadlineMs));
     } catch (error) {
+      // The resume could not be read: don't keep the file that was stored alongside.
+      const stored = await storing;
+      if (stored.ok) await bucket.remove([stored.fileName]).catch(() => {});
       return fail(res, classifyAiError(error), error);
     }
 
+    const stored = await storing;
+    if (!stored.ok) return fail(res, 'SAVE_FAILED', stored.error);
+    const { existing, fileName } = stored;
     try {
       // Keep the candidate's personal/social links; they don't come from the resume.
-      const { data: existing, error: existingError } = await supabase.from('candidate_profiles')
-        .select('resume_data, phone, location, firstName, lastName').eq('id', userId).maybeSingle();
-      if (existingError) throw existingError;
-      if (!existing) throw new Error('Candidate profile is unavailable.');
       const links = existing?.resume_data?.links;
       const displayName = originalFileName.split(/[\\/]/).pop().trim().slice(0, 255);
       const { phone: extractedPhone, location: extractedLocation, ...resumeFields } = structuredData;
       const contact = mergeResumeContact(existing, { phone: extractedPhone, location: extractedLocation });
-      const { path: fileName, error: uploadError } = await uploadResumeVersion(
-        supabase.storage.from('resumes'), userId, profileFullName(existing), buffer);
-      if (uploadError) throw uploadError;
       const resumeData = {
         ...resumeFields,
         activeFile: { name: fileName, metadata: { size: buffer.length } },
@@ -334,7 +351,7 @@ export function createParseResumeHandler({ supabase, ai, deadlineMs = RESUME_AI_
       const { data: saved, error: updateError } = await update.select('id').maybeSingle();
       if (updateError || !saved) {
         // If the server confirmed failure, the file was never made active.
-        if (!updateError || updateError.code) await supabase.storage.from('resumes').remove([fileName]);
+        if (!updateError || updateError.code) await bucket.remove([fileName]);
         throw updateError || new Error('Candidate profile is unavailable.');
       }
       console.log('Resume parsed and vectorized.');

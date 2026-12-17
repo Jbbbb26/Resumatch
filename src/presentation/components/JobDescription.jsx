@@ -1,6 +1,23 @@
 import { useState } from 'react';
 import DOMPurify from 'dompurify';
 import { jobTextOnly } from '../../data/services/jobText';
+import { allowedClasses, allowedStyle } from '../../data/services/richText';
+
+// A separate instance, so these rules do not change DOMPurify for the rest of the app.
+const purifier = typeof window === 'undefined' ? null : DOMPurify(window);
+purifier?.addHook('uponSanitizeAttribute', (_node, data) => {
+  if (data.attrName === 'style') data.attrValue = allowedStyle(data.attrValue);
+  if (data.attrName === 'class') data.attrValue = allowedClasses(data.attrValue);
+  if ((data.attrName === 'style' || data.attrName === 'class') && !data.attrValue) data.keepAttr = false;
+});
+const sanitizeJobHtml = (html) => purifier?.sanitize(
+  // The editor saves spaces as &nbsp;, which stops lines from wrapping between words.
+  String(html).replace(/&nbsp;| /g, ' '),
+  {
+    ALLOWED_TAGS: ['p', 'div', 'br', 'h1', 'h2', 'h3', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'span', 'blockquote', 'ol', 'ul', 'li', 'a'],
+    ALLOWED_ATTR: ['class', 'style', 'href', 'target', 'rel', 'data-list'],
+  },
+) ?? '';
 
 export function JobDescription({ text, isDarkMode, label = 'Description', collapsed = true }) {
   const [isExpanded, setIsExpanded] = useState(!collapsed);
@@ -17,12 +34,7 @@ export function JobDescription({ text, isDarkMode, label = 'Description', collap
     <div className="min-w-0 max-w-full">
       {label && <h4 className={`mb-2 text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{label}</h4>}
       {isHtml ? (
-        <div className={contentClass} style={collapseStyle} dangerouslySetInnerHTML={{
-          __html: DOMPurify.sanitize(text, {
-            ALLOWED_TAGS: ['p', 'div', 'br', 'h1', 'h2', 'h3', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'span', 'blockquote', 'ol', 'ul', 'li', 'a'],
-            ALLOWED_ATTR: ['class', 'style', 'href', 'target', 'rel', 'data-list'],
-          }),
-        }} />
+        <div className={contentClass} style={collapseStyle} dangerouslySetInnerHTML={{ __html: sanitizeJobHtml(text) }} />
       ) : (
         <div className={`${contentClass} whitespace-pre-wrap`} style={collapseStyle}>{text}</div>
       )}

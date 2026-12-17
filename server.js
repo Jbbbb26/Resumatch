@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
+import { configuredGeminiKeys, createGeminiFailover } from './geminiFailover.js';
 import { analyzeJobsForCandidate, jobEmbeddingText, matchErrorResponse } from './matchAnalysis.js';
 import { EXPERIENCE_LEVELS, JOB_CATEGORIES, SALARY_MAX_ALLOWED } from './src/data/jobOptions.js';
 import { validateJobFields, validateSalary } from './src/data/validation.js';
@@ -52,8 +53,10 @@ app.use(cors({
 }));
 app.use(express.json());
 
-const REQUIRED_ENV = ['SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'GEMINI_API_KEY'];
+const REQUIRED_ENV = ['SUPABASE_URL', 'SUPABASE_SERVICE_KEY'];
 const missingEnv = REQUIRED_ENV.filter((name) => !process.env[name]);
+const geminiKeys = configuredGeminiKeys();
+if (!geminiKeys.length) missingEnv.push('GEMINI_API_KEY (or RESUMATCH_1..5)');
 if (missingEnv.length) {
   console.error(`Missing environment variables: ${missingEnv.join(', ')}. Set them in Render > Environment (or .env locally).`);
   process.exit(1);
@@ -64,7 +67,9 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_KEY
 );
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+// Uses GEMINI_API_KEY and RESUMATCH_1..5: when one key is over its quota the next one is used.
+const ai = createGeminiFailover({ keys: geminiKeys, makeClient: (apiKey) => new GoogleGenAI({ apiKey }) });
+console.log(`Gemini keys configured: ${geminiKeys.map(({ label }) => label).join(', ')}`);
 
 // Verifies the Supabase access token sent by the frontend (Authorization: Bearer <token>)
 // and attaches the signed-in user to req.user.

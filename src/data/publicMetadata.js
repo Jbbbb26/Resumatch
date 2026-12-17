@@ -1,4 +1,6 @@
-const plain = (value, limit = 220) => String(value ?? '')
+import { stripHiddenBlocks } from './services/richText.js';
+
+const plain = (value, limit = 220) => stripHiddenBlocks(value)
   .replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ')
   .replace(/\s+/g, ' ').trim().slice(0, limit);
 const html = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
