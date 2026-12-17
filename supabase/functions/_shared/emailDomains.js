@@ -38,11 +38,26 @@ export const WORK_EMAIL_MESSAGE = 'Recruiter accounts need a work email on your 
 
 export const isFreeEmailDomain = (domain) => FREE_EMAIL_DOMAINS.has(String(domain ?? '').toLowerCase().replace(/\.$/, ''));
 
-/** '' when the address may be used for this account type, or the reason it may not. */
-export function accountEmailDomainProblem(email, role) {
+// TEMPORARY (staging only): recruiters may use Gmail and other free email services
+// on the staging Supabase project so testers can create recruiter accounts. Production
+// has a different project URL, so it still requires a work email (FR-AUTH-02).
+// To end this, empty the set below.
+export const FREE_RECRUITER_EMAIL_PROJECTS = new Set(['szrjvrfdjadaltxoqsiq']);
+
+/** True when supabaseUrl belongs to a project that temporarily accepts free recruiter emails. */
+export function allowsFreeRecruiterEmail(supabaseUrl) {
+  const host = String(supabaseUrl ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').split(/[/:]/)[0];
+  return host.endsWith('.supabase.co') && FREE_RECRUITER_EMAIL_PROJECTS.has(host.split('.')[0]);
+}
+
+/**
+ * '' when the address may be used for this account type, or the reason it may not.
+ * Pass the Supabase project URL the caller is connected to (see allowsFreeRecruiterEmail).
+ */
+export function accountEmailDomainProblem(email, role, { supabaseUrl } = {}) {
   const domain = emailDomain(email);
   if (isDisposableDomain(domain)) return DISPOSABLE_EMAIL_MESSAGE;
-  if (role === 'recruiter' && isFreeEmailDomain(domain)) return WORK_EMAIL_MESSAGE;
+  if (role === 'recruiter' && isFreeEmailDomain(domain) && !allowsFreeRecruiterEmail(supabaseUrl)) return WORK_EMAIL_MESSAGE;
   return '';
 }
 

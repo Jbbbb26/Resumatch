@@ -891,6 +891,12 @@ export default function CandidateDashboard() {
       .sort(JOB_COMPARATORS[jobSort] || JOB_COMPARATORS.match),
     [filteredJobs, jobSort, jobView],
   );
+  // All jobs can arrive as the whole catalog (searched on this device): show 20 at a time.
+  const JOBS_PER_PAGE = 20;
+  const [visibleJobCount, setVisibleJobCount] = useState(JOBS_PER_PAGE);
+  useEffect(() => { setVisibleJobCount(JOBS_PER_PAGE); }, [jobView, searchTerms, titleQuery, locationQuery, jobFilters, jobSort]);
+  const shownJobs = jobView === 'all' ? sortedJobs.slice(0, visibleJobCount) : sortedJobs;
+  const hasMoreShownJobs = jobView === 'all' && sortedJobs.length > visibleJobCount;
   const highestVisibleMatch = jobView === 'recommended' && filteredJobs.length
     ? Math.max(...filteredJobs.map((job) => matchScoreOf(job) ?? 0))
     : null;
@@ -1111,7 +1117,7 @@ export default function CandidateDashboard() {
               </p>
             ) : (
               <div className="space-y-3">
-                {sortedJobs.map((job) => (
+                {shownJobs.map((job) => (
                   <JobListItem key={job.id} job={job} isSelected={job.id === selectedJobId}
                     isApplied={Boolean(applicationForJob(job.id) && !['Withdrawn', 'Rejected'].includes(applicationForJob(job.id).status))}
                     canQuickApply={(() => {
@@ -1131,8 +1137,8 @@ export default function CandidateDashboard() {
                 ))}
               </div>
             )}
-            {jobView === 'all' && hasMoreJobs && !allJobsLoading && !allJobsError &&
-              <button type="button" onClick={loadMoreJobs} disabled={loadingMoreJobs}
+            {jobView === 'all' && (hasMoreShownJobs || hasMoreJobs) && !allJobsLoading && !allJobsError &&
+              <button type="button" onClick={() => (hasMoreShownJobs ? setVisibleJobCount((count) => count + JOBS_PER_PAGE) : loadMoreJobs())} disabled={loadingMoreJobs}
                 className={`mt-4 w-full rounded-xl border px-4 py-3 text-sm font-semibold text-[#ea6036] disabled:opacity-50 ${isDarkMode ? 'border-white/10 hover:bg-white/5' : 'border-slate-200 bg-white hover:bg-orange-50'}`}>
                 {loadingMoreJobs ? 'Loading…' : 'Load more jobs'}
               </button>}

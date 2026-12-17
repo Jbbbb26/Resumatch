@@ -21,7 +21,7 @@ This guide describes the files present on 5 December 2026. It covers all 255 Git
 | `.vscode/extensions.json` | Suggested VS Code extensions. |
 | `CODEBASE_GUIDE.md` | This file-by-file architecture and repository map. |
 | `README.md` | Setup, architecture outline, BRD decisions, commands, and known validation gaps. |
-| `api/share-meta.js` | Vercel function that renders public job/company pages with social and search metadata. |
+| `api/share-meta.js` | Vercel function that renders public job/company pages with social and search metadata. It loads the app page from the address the visitor opened (never `VERCEL_URL`, which Vercel protects with a login). |
 | `assets/Icon.png` | Application icon asset. |
 | `embeddingText.js` | Normalizes resume and job text before embedding to reduce casing/format differences. |
 | `geminiFailover.js` | Rotates among configured Gemini API keys when a key is limited or unavailable. |
@@ -39,7 +39,7 @@ This guide describes the files present on 5 December 2026. It covers all 255 Git
 | `public/vite.svg` | Vite starter asset; check whether it is still referenced before keeping it. |
 | `refreshJobMatches.js` | Recomputes stored analyses for candidates connected to an edited job. |
 | `resumeData.js` | Validates manual resume-data edits and refreshes the corresponding embedding. |
-| `resumeParser.js` | Validates uploaded PDFs, asks Gemini for structured data, embeds it, and saves an immutable resume version. |
+| `resumeParser.js` | Validates uploaded PDFs, asks Gemini (`gemini-3.5-flash-lite`, backup `gemini-3.1-flash-lite` after 12 s) for structured data, embeds it, and saves an immutable resume version. Gives up after 25 s with a retryable `READER_SLOW` error. |
 | `server.js` | Express API routes for auth-sensitive operations, jobs, resumes, match analysis, and applications. |
 | `submitApplication.js` | Verifies reviewed profile and score, preserves the submitted PDF version, and calls the application RPC. |
 | `supabaseClient.js` | Browser Supabase client initialization. |
@@ -125,8 +125,8 @@ This guide describes the files present on 5 December 2026. It covers all 255 Git
 | `src/hooks/useJobData.js` | Groups job and saved-job service actions. |
 | `src/hooks/useJobEditor.js` | Job editor state and submit actions. |
 | `src/hooks/useJobListings.js` | Recruiter listing status, filtering, and edits. |
-| `src/hooks/useJobs.js` | Candidate job pages/details and match analysis fetches. |
-| `src/hooks/useMessages.js` | Conversations, live messages, unread counts, and message sending. |
+| `src/hooks/useJobs.js` | Candidate job pages/details and match analysis fetches. While there are at most 250 open jobs, All jobs loads the whole catalog once and the dashboard filters it on the device (no request per search); larger catalogs page through the server. |
+| `src/hooks/useMessages.js` | Conversations, live messages, unread counts, and message sending. Sending is one insert; the message is also broadcast on `message-preview:<application id>` so the recipient sees it at once, then replaced by the saved row. |
 | `src/hooks/useNotifications.js` | Notification state and live updates. |
 | `src/hooks/usePipeline.js` | Recruiter pipeline data and transitions. |
 | `src/hooks/useProfileData.js` | Candidate profile loading and updates. |
@@ -272,85 +272,13 @@ These files alter database behavior; their presence in Git does **not** prove th
 | `scripts/seed-demo/pdf.js` | **Untracked local file:** demo PDF generation. |
 | `scripts/seed-demo/validate.js` | **Untracked local file:** seed input/environment validation. |
 
-## Automated tests
+## Tests and working files
 
-| File | Purpose |
-|---|---|
-| `tests/applicationMatchSnapshot.test.js` | Historical score/breakdown stays tied to application-time snapshot. |
-| `tests/authEmailRules.test.js` | Signup/recovery code email rules. |
-| `tests/candidateProfileCache.test.js` | User isolation, freshness, and cache clearing. |
-| `tests/embeddingText.test.js` | Case/whitespace normalization of embedding inputs. |
-| `tests/fileValidation.test.js` | Attachment type, size, and mismatch rejection. |
-| `tests/geminiFailover.test.js` | Gemini key failover and error handling. |
-| `tests/jobSkills.test.js` | Required/preferred skill matching and refresh. |
-| `tests/matchAnalysis.test.js` | Active 85/15 formula and requirement analysis. |
-| `tests/matchRefreshWorker.test.js` | Refresh queue claims, retries, and backoff. |
-| `tests/matchScoring.test.js` | Older scoring formula; distinguish from active `matchAnalysis.js`. |
-| `tests/messagePositions.test.js` | Position-specific applicant/unread counts. |
-| `tests/messageSync.test.js` | Live/fetched message merging and receipt preservation. |
-| `tests/messageTime.test.js` | Read-receipt relative times and dividers. |
-| `tests/notificationEmail.test.js` | Pipeline notification email text and links. |
-| `tests/pagination.test.js` | Page range validation and bounds. |
-| `tests/publicMetadata.test.js` | Public job/company share metadata safety. |
-| `tests/recommendations.test.js` | Recommendation score threshold and top-ten limit. |
-| `tests/rejectionReasons.test.js` | Standard rejection code validation. |
-| `tests/resumeAcceptance.test.js` | Labeled parser precision/recall fixture checks. |
-| `tests/resumeAccess.test.js` | Private resume path extraction, including legacy links. |
-| `tests/resumeData.test.js` | Manual profile edits and embedding refresh. |
-| `tests/resumeParser.test.js` | Parser fallback, validation, and extracted contact behavior. |
-| `tests/shareMetaHandler.test.js` | Shared job HTML and metadata handler. |
-| `tests/skillFilters.test.js` | Spoken-language exclusion from skills. |
-| `tests/submitApplication.test.js` | Reviewed Quick Apply and immutable submitted snapshot. |
-| `tests/theme.test.js` | Theme persistence and early application. |
-| `tests/validation.test.js` | Form/input validation rules. |
-| `tests/seedDemo.test.js` | **Untracked local file:** demo seed validation/tests. |
-| `tests/fixtures/resume-acceptance.example.json` | Labeled synthetic parser acceptance manifest. |
-| `tests/fixtures/synthetic-corrupt-resume.pdf` | Corrupt-PDF rejection fixture. |
-| `tests/fixtures/synthetic-standard-resume.pdf` | Standard text-PDF parser fixture. |
-| `tests/fixtures/synthetic-two-column-resume.pdf` | Two-column text-PDF parser fixture. |
-
-## Generated evaluation output and working files
-
-These are checked-in test/evaluation artifacts, not runtime application modules.
-
-| File | Purpose |
-|---|---|
-| `output/parser-test/README.md` | Parser fixture explanation. |
-| `output/parser-test/expected-resume-fields.json` | Expected fields for fictional parser PDF. |
-| `output/parser-test/full-match-README.md` | Controlled full-match fixture explanation. |
-| `output/parser-test/full-match-job.json` | Fictional full-match job data. |
-| `output/parser-test/full-match-job.md` | Human-readable full-match job fixture. |
-| `output/parser-test/full-match-result.json` | Saved evaluation result for full-match fixture. |
-| `output/parser-test/full-match-uppercase-result.json` | Saved evaluation result with uppercase resume. |
-| `output/parser-test/job-posting.json` | Fictional parser-test job. |
-| `output/parser-test/parser-result.json` | Saved fictional resume parser output. |
-| `output/parser-test/uppercase-comparison.md` | Comparison notes for uppercase input. |
-| `output/pdf/full-match-test-resume-uppercase.pdf` | Uppercase full-match resume fixture. |
-| `output/pdf/full-match-test-resume.pdf` | Full-match resume fixture. |
-| `output/pdf/parser-test-resume.pdf` | Parser-test resume fixture. |
-| `tmp/pdfs/brd-layout.txt` | Extracted BRD text retaining layout. |
-| `tmp/pdfs/check_uppercase_resume.py` | Ad hoc uppercase-fixture checker. |
-| `tmp/pdfs/diagnose_ui_match.mjs` | Ad hoc UI/match diagnosis script. |
-| `tmp/pdfs/edge-profile/Crashpad/metadata` | Browser crash-report profile metadata; not project source. |
-| `tmp/pdfs/edge-profile/Crashpad/settings.dat` | Browser crash-report profile settings; not project source. |
-| `tmp/pdfs/edge-profile/Crashpad/throttle_store.dat` | Browser crash-report state; not project source. |
-| `tmp/pdfs/edge-profile/CrashpadMetrics-active.pma` | Browser crash metrics; not project source. |
-| `tmp/pdfs/full-match-test-resume-uppercase.png` | Rendered uppercase PDF fixture. |
-| `tmp/pdfs/full-match-test-resume.png` | Rendered full-match PDF fixture. |
-| `tmp/pdfs/make_full_match_resume.py` | Ad hoc fictional full-match PDF generator. |
-| `tmp/pdfs/make_parser_test_resume.py` | Ad hoc parser-test PDF generator. |
-| `tmp/pdfs/parser-test-resume.html` | HTML source for parser fixture. |
-| `tmp/pdfs/parser-test-resume.png` | Rendered parser fixture. |
-| `tmp/pdfs/repair_full_match_job.mjs` | Ad hoc full-match job repair script. |
-| `tmp/pdfs/resumatch-brd.txt` | Extracted BRD text. |
-| `tmp/pdfs/test_full_match.mjs` | Ad hoc full-match live/test script. |
-| `tmp/pdfs/test_parser_live.mjs` | Ad hoc live parser test script. |
-| `tmp/pdfs/tune_full_match.mjs` | Ad hoc matching calibration script. |
+The `tests/`, `output/` and `tmp/` folders were removed from the repository on 16 December 2026. There is no `npm test` suite now; `scripts/evaluate-match-deciles.js` still expects PDFs under `output/pdf/` and fails without them.
 
 ## Review notes
 
 1. **Active vs. old scoring must stay distinct.** The production API calls `matchAnalysis.js` (85/15). `src/data/services/matchScoring.js` implements an older 50/25/15/10 scheme. `scripts/recompute-match-scores.js --apply` would write that older result into historical application scores, contrary to the application-snapshot design. Treat it as unsafe for current data.
 2. **Old upload code is still present.** `src/data/services/candidateServices.js` is not wired to the current upload route, uses an older Gemini embedding model/API pattern, and imports `pdf-parse`, which is absent from `package.json`. The active handler is `resumeParser.js`.
-3. **Repository hygiene.** `src/data/datasources/aaa` is empty, `public/vite.svg` appears to be starter material, and `tmp/pdfs/edge-profile/Crashpad/*` are committed browser-generated files. They are not part of the architecture. Remove them in a separate cleanup only after checking references.
-4. **Validation limits remain.** Automated tests cover important behavior, but the README itself notes that representative labeled-resume precision and staging throughput targets have not been established. This guide does not treat them as passed.
-5. **Working tree differs from Git HEAD.** The review includes local modifications to configuration, README, worker, package metadata, a migration, and tests, plus untracked demo-seed source and the vector comparison fix. Review `git status` before committing or deploying.
+3. **Repository hygiene.** `src/data/datasources/aaa` is empty and `public/vite.svg` is unused starter material. Remove them in a separate cleanup.
+4. **Validation limits remain.** With the test suite removed, changes are checked by the build and on staging. Representative labeled-resume precision and staging throughput targets have not been established; this guide does not treat them as passed.

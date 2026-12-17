@@ -53,7 +53,7 @@ export async function handleAuthEmail(req: Request): Promise<Response> {
   // Also covers sign-ups sent straight to Supabase instead of through the app's form.
   // Recruiters must sign up with a work email, not a free email service (FR-AUTH-02).
   if (email_data.email_action_type === "signup") {
-    const domainProblem = accountEmailDomainProblem(user.email, user.user_metadata?.role);
+    const domainProblem = accountEmailDomainProblem(user.email, user.user_metadata?.role, { supabaseUrl: Deno.env.get("SUPABASE_URL") });
     if (domainProblem) return json({ error: { http_code: 422, message: domainProblem } }, 422);
   }
   const content = AUTH_EMAIL_CONTENT[email_data.email_action_type as keyof typeof AUTH_EMAIL_CONTENT];

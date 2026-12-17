@@ -151,7 +151,45 @@ const writeSearchCache = (key, value) => {
   searchCache.set(key, { ...value, at: Date.now() });
   while (searchCache.size > SEARCH_CACHE_LIMIT) searchCache.delete(searchCache.keys().next().value);
 };
-export const clearJobSearchCache = () => searchCache.clear();
+export const clearJobSearchCache = () => { searchCache.clear(); catalogCache = null; };
+
+// While the open-job catalog is small, load all of it once and let the page
+// filter it locally: typing a search then needs no network round trip at all
+// (the 200 ms search target cannot be met over the network alone). Above the
+// cap, searches go to the server page by page as before.
+export const CATALOG_MAX_JOBS = 250;
+const CATALOG_PAGE = 50;
+let catalogCache = null; // { jobs, complete, at }
+let catalogPromise = null;
+async function loadCatalog(signal) {
+  if (catalogCache && Date.now() - catalogCache.at < SEARCH_CACHE_TTL_MS) return catalogCache;
+  if (!catalogPromise) {
+    catalogPromise = (async () => {
+      const jobs = [];
+      for (let offset = 0; offset < CATALOG_MAX_JOBS; offset += CATALOG_PAGE) {
+        const { data, error } = await supabase.rpc('search_public_jobs', {
+          p_keyword: '', p_location: '', p_work_types: [], p_employment_types: [],
+          p_experience_level: '', p_category: '', p_salary_min: null, p_salary_max: null,
+          p_posted_after: null, p_sort: 'newest', p_offset: offset, p_limit: CATALOG_PAGE + 1,
+        });
+        if (error) throw error;
+        jobs.push(...(data || []).slice(0, CATALOG_PAGE));
+        if ((data || []).length <= CATALOG_PAGE) {
+          catalogCache = { jobs, complete: true, at: Date.now() };
+          return catalogCache;
+        }
+      }
+      catalogCache = { jobs: [], complete: false, at: Date.now() };
+      return catalogCache;
+    })().finally(() => { catalogPromise = null; });
+  }
+  if (!signal) return catalogPromise;
+  return Promise.race([catalogPromise, new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+  })]);
+}
+
+const sameIds = (a, b) => a.length === b.length && a.every((job, index) => job.id === b[index].id);
 
 /** Bounded, server-filtered pages for All jobs. Recommendations load separately. */
 export function usePagedJobs(enabled, { candidateId, keyword = '', location = '', filters, sort = 'newest' } = {}) {
@@ -175,6 +213,30 @@ export function usePagedJobs(enabled, { candidateId, keyword = '', location = ''
     const requestId = ++requestIdRef.current;
     if (!offset) analysisGenerationRef.current += 1;
     const cacheKey = JSON.stringify([candidateId, keyword.trim(), location.trim(), filterKey, sort]);
+    const parsedFilters = JSON.parse(filterKey);
+    const needsServerScoring = Number(parsedFilters.minMatch) > 0 || Boolean(parsedFilters.hideUnmetRequirements);
+    if (!offset && !needsServerScoring) {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      if (!catalogCache) setIsLoading((loading) => loading || jobsRef.current.length === 0);
+      try {
+        const catalog = await loadCatalog(controller.signal);
+        if (requestId !== requestIdRef.current) return;
+        if (catalog.complete) {
+          // The dashboard filters and sorts this list locally (filteredJobs).
+          setJobs((current) => (current === catalog.jobs || sameIds(current, catalog.jobs) ? current : catalog.jobs));
+          setHasMore(false);
+          setError('');
+          setIsLoading(false);
+          setIsLoadingMore(false);
+          return;
+        }
+      } catch (catalogError) {
+        if (controller.signal.aborted || requestId !== requestIdRef.current) return;
+        console.warn('Job catalog unavailable; searching on the server:', catalogError?.message);
+      }
+    }
     const cached = !offset && !fresh ? readSearchCache(cacheKey) : null;
     if (cached) {
       abortRef.current?.abort();
