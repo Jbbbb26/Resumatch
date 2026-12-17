@@ -532,7 +532,9 @@ export default function CandidateDashboard() {
   const [quickApplyJobId, setQuickApplyJobId] = useState(null);
   const previousFocusRef = useRef(null);
   useEffect(() => {
-    const timer = window.setTimeout(() => setSearchTerms({ title: titleQuery, location: locationQuery }), 250);
+    // The visible list narrows instantly as the user types (see filteredJobs);
+    // the server search follows after a short pause in typing.
+    const timer = window.setTimeout(() => setSearchTerms({ title: titleQuery, location: locationQuery }), 120);
     return () => window.clearTimeout(timer);
   }, [titleQuery, locationQuery]);
   const { jobs: recommendationPool, setJobs: setRecommendationPool, isLoading: recommendationsBaseLoading,

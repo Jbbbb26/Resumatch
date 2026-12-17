@@ -135,6 +135,24 @@ export function useJobs(candidateId, enabled = true) {
   return { jobs, setJobs, isLoading, isMatching, error, matchingError, refetch };
 }
 
+// Recent first pages of All-jobs searches, so repeating a search (or going
+// back to an earlier one) shows results at once instead of waiting on the network.
+const SEARCH_CACHE_TTL_MS = 60_000;
+const SEARCH_CACHE_LIMIT = 30;
+const searchCache = new Map();
+const readSearchCache = (key) => {
+  const entry = searchCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at > SEARCH_CACHE_TTL_MS) { searchCache.delete(key); return null; }
+  return entry;
+};
+const writeSearchCache = (key, value) => {
+  searchCache.delete(key);
+  searchCache.set(key, { ...value, at: Date.now() });
+  while (searchCache.size > SEARCH_CACHE_LIMIT) searchCache.delete(searchCache.keys().next().value);
+};
+export const clearJobSearchCache = () => searchCache.clear();
+
 /** Bounded, server-filtered pages for All jobs. Recommendations load separately. */
 export function usePagedJobs(enabled, { candidateId, keyword = '', location = '', filters, sort = 'newest' } = {}) {
   const PAGE_SIZE = 20;
@@ -147,13 +165,35 @@ export function usePagedJobs(enabled, { candidateId, keyword = '', location = ''
   const analysisGenerationRef = useRef(0);
   const matchInFlightRef = useRef(new Map());
   const filterKey = JSON.stringify(filters || {});
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
 
-  const loadPage = useCallback(async (offset = 0) => {
+  const abortRef = useRef(null);
+
+  const loadPage = useCallback(async (offset = 0, { fresh = false } = {}) => {
     if (!enabled) return;
     const requestId = ++requestIdRef.current;
     if (!offset) analysisGenerationRef.current += 1;
+    const cacheKey = JSON.stringify([candidateId, keyword.trim(), location.trim(), filterKey, sort]);
+    const cached = !offset && !fresh ? readSearchCache(cacheKey) : null;
+    if (cached) {
+      abortRef.current?.abort();
+      setJobs(cached.jobs);
+      setHasMore(cached.hasMore);
+      setError('');
+      setIsLoading(false);
+      setIsLoadingMore(false);
+      return;
+    }
+    // A newer search makes the older request pointless: cancel it.
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     if (offset) setIsLoadingMore(true);
-    else { setIsLoading(true); setJobs([]); }
+    // Keep the current list on screen while a new search runs (the dashboard
+    // already narrows it locally as the user types); show the loading state
+    // only when there is nothing to show yet.
+    else setIsLoading((loading) => loading || jobsRef.current.length === 0);
     setError('');
     try {
       const activeFilters = JSON.parse(filterKey);
@@ -172,7 +212,8 @@ export function usePagedJobs(enabled, { candidateId, keyword = '', location = ''
         p_sort: sort === 'salary' ? 'salary' : 'newest',
         ...(minMatch > 0 || hideUnmet ? { p_min_match: minMatch, p_hide_unmet: hideUnmet } : {}),
         p_offset: offset, p_limit: PAGE_SIZE + 1,
-      });
+      }).abortSignal(controller.signal);
+      if (controller.signal.aborted || requestId !== requestIdRef.current) return;
       if (pageError) throw pageError;
       const rows = (data || []).slice(0, PAGE_SIZE);
       if (requestId !== requestIdRef.current) return;
@@ -183,7 +224,10 @@ export function usePagedJobs(enabled, { candidateId, keyword = '', location = ''
       }));
       setJobs((current) => offset ? [...current, ...page.filter((row) => !current.some((old) => old.id === row.id))] : page);
       setHasMore((data || []).length > PAGE_SIZE);
-    } catch (loadError) { if (requestId === requestIdRef.current) setError(loadError.message || 'Unable to load jobs.'); }
+      if (!offset) writeSearchCache(cacheKey, { jobs: page, hasMore: (data || []).length > PAGE_SIZE });
+    } catch (loadError) {
+      if (requestId === requestIdRef.current && !controller.signal.aborted) setError(loadError.message || 'Unable to load jobs.');
+    }
     finally { if (requestId === requestIdRef.current) { setIsLoading(false); setIsLoadingMore(false); } }
   }, [candidateId, enabled, filterKey, keyword, location, sort]);
 
@@ -215,8 +259,9 @@ export function usePagedJobs(enabled, { candidateId, keyword = '', location = ''
   }, [candidateId, enabled]);
 
   useEffect(() => { loadPage(); }, [loadPage]);
+  useEffect(() => () => abortRef.current?.abort(), []);
   return { jobs, setJobs, isLoading, isLoadingMore, hasMore, error,
-    loadMore: () => loadPage(jobs.length), refetch: () => loadPage(), requestMatch };
+    loadMore: () => loadPage(jobs.length), refetch: () => { clearJobSearchCache(); return loadPage(0, { fresh: true }); }, requestMatch };
 }
 
 export function useJob(jobId, candidateId, enabled = true) {

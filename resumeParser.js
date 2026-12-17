@@ -3,6 +3,7 @@ import { profileFullName, uploadResumeVersion } from './src/data/activeResume.js
 // their profile. When the resume can't be read, the response says why and what
 // to do next: { success: false, code, message, nextStep, retryable }.
 import { filterResumeSkills } from './src/data/skillFilters.js';
+import { normalizeWorkDate } from './src/data/profileValidation.js';
 import { validateLocation, validatePhone } from './src/data/validation.js';
 import { resumeEmbeddingText } from './embeddingText.js';
 
@@ -10,6 +11,9 @@ export const MAX_RESUME_BYTES = 10 * 1024 * 1024;
 const PARSE_MODEL = 'gemini-3.6-flash';
 const FALLBACK_PARSE_MODEL = 'gemini-3.5-flash-lite';
 const EMBEDDING_MODEL = 'gemini-embedding-2';
+// Reading (and retrying) must finish well inside the 60-second requirement;
+// past this the candidate gets a clear error and can try again.
+export const RESUME_AI_DEADLINE_MS = 45_000;
 
 export const RESUME_ERRORS = Object.freeze({
   FILE_MISSING: {
@@ -50,12 +54,17 @@ export const RESUME_ERRORS = Object.freeze({
   READER_BUSY: {
     status: 503, retryable: true,
     message: 'The resume reader is busy right now.',
-    nextStep: 'Your file is saved. Click "Try again" in a minute.',
+    nextStep: 'Click "Try again" in a minute.',
   },
   READER_UNREACHABLE: {
     status: 503, retryable: true,
     message: "We couldn't reach the resume reader.",
-    nextStep: 'Your file is saved. Check your connection and click "Try again".',
+    nextStep: 'Check your connection and click "Try again".',
+  },
+  READER_SLOW: {
+    status: 504, retryable: true,
+    message: 'Reading your resume took too long.',
+    nextStep: 'Click "Try again". If it keeps happening, upload a smaller PDF or click "Fill in my details manually".',
   },
   SAVE_FAILED: {
     status: 500, retryable: true,
@@ -105,6 +114,15 @@ async function withRetries(task, attempts = 3) {
       delay *= 2;
     }
   }
+}
+
+/** Reject with READER_SLOW if the task is still running after ms. */
+export function withDeadline(task, ms = RESUME_AI_DEADLINE_MS) {
+  let timer;
+  return Promise.race([
+    Promise.resolve().then(task),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new ResumeReadError('READER_SLOW')), ms); }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 /** Try another PDF-capable model when the primary model is at capacity. */
@@ -190,8 +208,8 @@ function normalizeExperience(value) {
     return [{
       title,
       company: resumeText(entry.company),
-      startDate: resumeText(entry.startDate),
-      endDate: resumeText(entry.endDate),
+      startDate: normalizeWorkDate(resumeText(entry.startDate)),
+      endDate: normalizeWorkDate(resumeText(entry.endDate)),
       responsibilities: (Array.isArray(entry.responsibilities) ? entry.responsibilities : [])
         .map(resumeText).filter(Boolean),
     }];
@@ -233,7 +251,7 @@ export function interpretReply(text) {
   return data;
 }
 
-export function createParseResumeHandler({ supabase, ai }) {
+export function createParseResumeHandler({ supabase, ai, deadlineMs = RESUME_AI_DEADLINE_MS }) {
   const fail = (res, code, cause) => {
     const info = RESUME_ERRORS[code] || RESUME_ERRORS.UNKNOWN;
     console.error(`Resume read failed [${code}]:`, cause?.message || cause || '');
@@ -261,14 +279,15 @@ export function createParseResumeHandler({ supabase, ai }) {
     try {
       const { encrypted } = inspectPdf(buffer);
       if (encrypted) throw new ResumeReadError('PASSWORD_PROTECTED');
-      const response = await generateResumeContent(ai,
-        [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
-      structuredData = interpretReply(response?.text);
-
-      const textToEmbed = resumeEmbeddingText(structuredData);
-      const embeddingResult = await withRetries(() => ai.models.embedContent({ model: EMBEDDING_MODEL, contents: textToEmbed }));
-      vectorArray = embeddingResult?.embeddings?.[0]?.values;
-      if (!Array.isArray(vectorArray)) throw new Error('Embedding service returned no vector.');
+      ({ structuredData, vectorArray } = await withDeadline(async () => {
+        const response = await generateResumeContent(ai,
+          [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
+        const data = interpretReply(response?.text);
+        const embeddingResult = await withRetries(() => ai.models.embedContent({ model: EMBEDDING_MODEL, contents: resumeEmbeddingText(data) }));
+        const vector = embeddingResult?.embeddings?.[0]?.values;
+        if (!Array.isArray(vector)) throw new Error('Embedding service returned no vector.');
+        return { structuredData: data, vectorArray: vector };
+      }, deadlineMs));
     } catch (error) {
       return fail(res, classifyAiError(error), error);
     }
