@@ -2,18 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
 import { summarizePipeline } from '../data/pipelineTracking';
 import { subscribeToTable } from '../data/services/realtimeService';
-
-const PAGE = 1000; // the most rows Supabase returns per request
-
-async function fetchAll(query) {
-  const rows = [];
-  for (;;) {
-    const { data, error } = await query().range(rows.length, rows.length + PAGE - 1);
-    if (error) throw error;
-    rows.push(...data);
-    if (data.length < PAGE) return rows;
-  }
-}
+import { fetchAll } from '../data/services/fetchAll';
 
 /** Live pipeline summary across the recruiter's listings that are not archived. */
 export function usePipelineTracking(recruiterId) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
 import { PIPELINE_STAGES, STATUS_BY_STAGE, normalizePipelineStage, stageTransitionError, withPrivateDetails } from '../data/pipelineStages';
 import { isRejectionReason } from '../data/rejectionReasons';
+import { fetchAll } from '../data/services/fetchAll';
 
 const APPLICATION_SELECT = `
   *,
@@ -30,24 +31,26 @@ export function usePipeline(recruiterId, { showArchived = false } = {}) {
     // Live updates refresh the board in place instead of replacing it with the loading view.
     if (!silent) { setLoading(true); setError(''); }
     try {
-      const [jobResult, applicationResult] = await Promise.all([
-        supabase.from('job_postings')
+      // Read every page: Supabase returns at most 1,000 rows per request, and a recruiter
+      // can have more applications than that across their listings.
+      const [jobRows, applicationRows] = await Promise.all([
+        fetchAll(() => supabase.from('job_postings')
           .select('id, title, is_archived, hiring_status')
           .eq('recruiter_id', recruiterId)
-          .order('created_at', { ascending: false }),
-        supabase.from('applications')
+          .order('created_at', { ascending: false })
+          .order('id')),
+        fetchAll(() => supabase.from('applications')
           .select(APPLICATION_SELECT)
           .eq('job_postings.recruiter_id', recruiterId)
-          .order('applied_at', { ascending: false }),
+          .order('applied_at', { ascending: false })
+          .order('id')),
       ]);
       if (currentRequest !== requestId.current) return;
-      if (jobResult.error) throw jobResult.error;
-      if (applicationResult.error) throw applicationResult.error;
 
-      const availableJobs = (jobResult.data || []).filter((job) => filters.showArchived || !job.is_archived);
+      const availableJobs = jobRows.filter((job) => filters.showArchived || !job.is_archived);
       const availableIds = new Set(availableJobs.map((job) => job.id));
       setJobs(availableJobs);
-      setApplications((applicationResult.data || [])
+      setApplications(applicationRows
         // Withdrawn applications leave the active pipeline.
         .filter((application) => availableIds.has(application.job_id) && application.status !== 'Withdrawn')
         .map((application) => ({ ...withPrivateDetails(application), stage: normalizePipelineStage(application) })));
