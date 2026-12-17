@@ -3,7 +3,7 @@ import { supabase } from '../../../supabaseClient.js';
 import { apiFetch } from '../../data/services/apiClient';
 import { filterResumeSkills } from '../../data/skillFilters';
 import { resolveActiveResume } from '../../data/activeResume';
-import { profileValidation } from '../../data/profileValidation';
+import { normalizeProfileSections, profileValidation } from '../../data/profileValidation';
 import { profileCompletion } from '../../data/profileCompletion';
 import { PhLocationSelect } from './PhLocationSelect';
 import { ProfilePhoto } from './ProfilePhoto';
@@ -131,6 +131,9 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
         if (cancelled) return;
         if (resumeError) throw resumeError;
         const parsed = saved?.resume_data || {};
+        const sections = normalizeProfileSections({
+          links: parsed.links, experience: parsed.experience, education: parsed.education, skills: [],
+        });
         const snapshot = {
           resumeData: latestFile ? {
           name: latestFile.name,
@@ -143,10 +146,10 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
           summary: parsed.summary ?? parsed.professionalSummary ?? saved?.summary ?? '',
           originalResumeName: parsed.originalFileName || '',
           avatarPath: saved?.avatar_path,
-          experiences: parsed.experience || [],
+          experiences: sections.experience,
           skills: filterResumeSkills(parsed.skills),
-          education: parsed.education || [],
-          links: parsed.links || { portfolio: '', linkedin: '', facebook: '', github: '' },
+          education: sections.education,
+          links: sections.links,
         };
         if (revisionAtStart !== localRevisionRef.current) return;
         if (!isRecruiterView) cacheCandidateProfile(user.id, snapshot);
@@ -241,8 +244,18 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
         method: 'PUT',
         headers: { 'Content-Type': 'application/pdf', 'X-Resume-Filename': encodeURIComponent(file.name) },
         body: file,
+        // The server gives up on the AI after 45 s; this covers a stalled connection.
+        timeoutMs: 58_000,
       });
       if (!result.success) {
+        if (result.code === 'TIMEOUT') {
+          setParseProblem({
+            code: 'READER_SLOW', retryable: true,
+            message: 'Reading your resume took too long.',
+            nextStep: 'Click "Try again". If it keeps happening, upload a smaller PDF or click "Fill in my details manually".',
+          });
+          return;
+        }
         setParseProblem({ ...toParseProblem(result), nextStep: result.nextStep || 'Choose the PDF again to retry.' });
         return;
       }
@@ -331,7 +344,13 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
   };
 
   const handleFinalSaveAndClose = async () => {
-    const errors = profileValidation(phone, location, links, experiences, education, skills, headline, summary);
+    if (isSavingData) return;
+    const normalized = normalizeProfileSections({ links, experience: experiences, education, skills });
+    setLinks(normalized.links);
+    setExperiences(normalized.experience);
+    setEducation(normalized.education);
+    setSkills(normalized.skills);
+    const errors = profileValidation(phone, location, normalized.links, normalized.experience, normalized.education, normalized.skills, headline, summary);
     setProfileErrors(errors);
     const firstError = Object.keys(errors).find((key) => errors[key]);
     if (firstError) {
@@ -345,13 +364,15 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
     setIsSavingData(true);
     const result = await apiFetch('/api/resume-data', {
       method: 'PUT',
-      body: JSON.stringify({ experience: experiences, education, skills, links, phone, location, headline, summary }),
+      body: JSON.stringify({ experience: normalized.experience, education: normalized.education, skills: normalized.skills, links: normalized.links, phone, location, headline, summary }),
+      timeoutMs: 30_000,
     });
     setIsSavingData(false);
     if (!result?.success) { setResumeError(`Could not save profile: ${result?.message || 'Please try again.'}`); return; }
+    setResumeError('');
     draftRef.current = null;
     clearDraft(user.id);
-    updateCachedCandidateProfile(user.id, { experiences, education, skills, originalResumeName, links, phone, location, headline, summary });
+    updateCachedCandidateProfile(user.id, { experiences: normalized.experience, education: normalized.education, skills: normalized.skills, originalResumeName, links: normalized.links, phone, location, headline, summary });
     setIsEditingData(false);
     setIsEditable(false); 
     onProfileChanged?.();
