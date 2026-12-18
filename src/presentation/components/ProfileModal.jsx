@@ -3,10 +3,15 @@ import { supabase } from '../../../supabaseClient.js';
 import { apiFetch } from '../../data/services/apiClient';
 import { filterResumeSkills } from '../../data/skillFilters';
 import { resolveActiveResume } from '../../data/activeResume';
-import { profileValidation } from '../../data/profileValidation';
+import { normalizeProfileSections, profileValidation } from '../../data/profileValidation';
+import { profileCompletion } from '../../data/profileCompletion';
+import { PhLocationSelect } from './PhLocationSelect';
+import { ProfilePhoto } from './ProfilePhoto';
+import { ProfileCompletionMeter } from './ProfileCompletionMeter';
 import { cacheCandidateProfile, getCachedCandidateProfile, invalidateCachedCandidateProfile,
   isCandidateProfileCacheFresh, updateCachedCandidateProfile } from '../../data/candidateProfileCache';
 
+const PROFILE_TABS = ['experience', 'education', 'skills'];
 const MAX_RESUME_MB = 10;
 const draftKey = (userId) => `resumatch:profile-draft:${userId}`;
 const readDraft = (userId) => {
@@ -36,14 +41,19 @@ const toParseProblem = (result) => ({
   retryable: result?.retryable ?? true,
 });
 
+const RequiredMark = () => <span title="Required" className="font-bold text-red-500">*<span className="sr-only"> required</span></span>;
+
 // FIXED: Added isRecruiterView to the props
-export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = true, isRecruiterView = false }) => {
+// initialSection: the part of the profile to open at (see PROFILE_REQUIREMENTS).
+export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = true, isRecruiterView = false, initialSection = null }) => {
   const [initialCache] = useState(() => isRecruiterView ? null : getCachedCandidateProfile(user?.id));
   const [initialDraft] = useState(() => isRecruiterView ? null : readDraft(user?.id));
   const initialProfile = initialCache?.profile;
-  const [activeTab, setActiveTab] = useState('experience');
+  const [activeTab, setActiveTab] = useState(PROFILE_TABS.includes(initialSection) ? initialSection : 'experience');
   const [isEditable, setIsEditable] = useState(Boolean(initialDraft));
   const [resumeData, setResumeData] = useState(initialProfile?.resumeData || null);
+  // undefined until loaded, or when the database has no photo support yet.
+  const [avatarPath, setAvatarPath] = useState(initialProfile?.avatarPath);
   const [originalResumeName, setOriginalResumeName] = useState(initialProfile?.originalResumeName || '');
   
   // File Upload & Parsing States
@@ -121,6 +131,9 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
         if (cancelled) return;
         if (resumeError) throw resumeError;
         const parsed = saved?.resume_data || {};
+        const sections = normalizeProfileSections({
+          links: parsed.links, experience: parsed.experience, education: parsed.education, skills: [],
+        });
         const snapshot = {
           resumeData: latestFile ? {
           name: latestFile.name,
@@ -132,15 +145,17 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
           headline: parsed.headline || '',
           summary: parsed.summary ?? parsed.professionalSummary ?? saved?.summary ?? '',
           originalResumeName: parsed.originalFileName || '',
-          experiences: parsed.experience || [],
+          avatarPath: saved?.avatar_path,
+          experiences: sections.experience,
           skills: filterResumeSkills(parsed.skills),
-          education: parsed.education || [],
-          links: parsed.links || { portfolio: '', linkedin: '', facebook: '', github: '' },
+          education: sections.education,
+          links: sections.links,
         };
         if (revisionAtStart !== localRevisionRef.current) return;
         if (!isRecruiterView) cacheCandidateProfile(user.id, snapshot);
         setResumeData(snapshot.resumeData);
         setOriginalResumeName(snapshot.originalResumeName);
+        setAvatarPath(snapshot.avatarPath);
         if (!editingRef.current) {
           setPhone(snapshot.phone);
           setLocation(snapshot.location);
@@ -161,6 +176,25 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
     load();
     return () => { cancelled = true; };
   }, [user?.id, reloadKey, isRecruiterView]);
+
+  const completion = profileCompletion({ phone, location, hasResume: resumeData, experience: experiences, education, skills });
+
+  // Open the part of the form where a missing item is filled in.
+  const [pendingSection, setPendingSection] = useState(initialSection);
+  const goToSection = (section) => {
+    if (section !== 'resume') { setIsEditable(true); setIsEditingData(true); }
+    if (PROFILE_TABS.includes(section)) setActiveTab(section);
+    setPendingSection(section);
+  };
+  useEffect(() => {
+    if (!pendingSection || isLoadingProfile || isRecruiterView) return;
+    if (pendingSection === initialSection && pendingSection !== 'resume' && !isEditable) { goToSection(pendingSection); return; }
+    const isTab = PROFILE_TABS.includes(pendingSection);
+    const target = document.getElementById(`profile-section-${isTab ? 'details' : pendingSection}`);
+    target?.scrollIntoView({ block: 'center' });
+    (target?.querySelector('textarea, input') || target?.querySelector('button'))?.focus({ preventScroll: true });
+    setPendingSection(null);
+  }, [pendingSection, isLoadingProfile, isEditable, activeTab]);
 
   const handleFileSelect = (event) => {
     const file = event.target.files[0];
@@ -210,8 +244,18 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
         method: 'PUT',
         headers: { 'Content-Type': 'application/pdf', 'X-Resume-Filename': encodeURIComponent(file.name) },
         body: file,
+        // The server gives up on the AI after 25 s; this covers a stalled connection.
+        timeoutMs: 32_000,
       });
       if (!result.success) {
+        if (result.code === 'TIMEOUT') {
+          setParseProblem({
+            code: 'READER_SLOW', retryable: true,
+            message: 'Reading your resume took too long.',
+            nextStep: 'Click "Try again". If it keeps happening, upload a smaller PDF or click "Fill in my details manually".',
+          });
+          return;
+        }
         setParseProblem({ ...toParseProblem(result), nextStep: result.nextStep || 'Choose the PDF again to retry.' });
         return;
       }
@@ -300,7 +344,13 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
   };
 
   const handleFinalSaveAndClose = async () => {
-    const errors = profileValidation(phone, location, links, experiences, education, skills, headline, summary);
+    if (isSavingData) return;
+    const normalized = normalizeProfileSections({ links, experience: experiences, education, skills });
+    setLinks(normalized.links);
+    setExperiences(normalized.experience);
+    setEducation(normalized.education);
+    setSkills(normalized.skills);
+    const errors = profileValidation(phone, location, normalized.links, normalized.experience, normalized.education, normalized.skills, headline, summary);
     setProfileErrors(errors);
     const firstError = Object.keys(errors).find((key) => errors[key]);
     if (firstError) {
@@ -314,13 +364,15 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
     setIsSavingData(true);
     const result = await apiFetch('/api/resume-data', {
       method: 'PUT',
-      body: JSON.stringify({ experience: experiences, education, skills, links, phone, location, headline, summary }),
+      body: JSON.stringify({ experience: normalized.experience, education: normalized.education, skills: normalized.skills, links: normalized.links, phone, location, headline, summary }),
+      timeoutMs: 30_000,
     });
     setIsSavingData(false);
     if (!result?.success) { setResumeError(`Could not save profile: ${result?.message || 'Please try again.'}`); return; }
+    setResumeError('');
     draftRef.current = null;
     clearDraft(user.id);
-    updateCachedCandidateProfile(user.id, { experiences, education, skills, originalResumeName, links, phone, location, headline, summary });
+    updateCachedCandidateProfile(user.id, { experiences: normalized.experience, education: normalized.education, skills: normalized.skills, originalResumeName, links: normalized.links, phone, location, headline, summary });
     setIsEditingData(false);
     setIsEditable(false); 
     onProfileChanged?.();
@@ -403,11 +455,9 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
           </div>}
           <div className={`rounded-2xl p-6 relative transition-colors ${isDarkMode ? 'bg-[#121b27] border border-white/5' : 'bg-slate-50 border border-slate-200'}`}>
             <div className="flex flex-col md:flex-row gap-6 items-start md:items-center">
-              <div className="relative">
-                <div className={`w-20 h-20 rounded-2xl flex items-center justify-center text-2xl font-serif text-[#ea6036] shadow-inner transition-colors ${isDarkMode ? 'bg-[#0a121c] border border-white/10' : 'bg-white border border-slate-200'}`}>
-                  {user?.initials || 'DP'}
-                </div>
-              </div>
+              <ProfilePhoto userId={user?.id} name={user?.name} initials={user?.initials} path={avatarPath}
+                canEdit={!isPreviewMode && !isRecruiterView} isDarkMode={isDarkMode}
+                onChange={(path) => { setAvatarPath(path); updateCachedCandidateProfile(user.id, { avatarPath: path }); }} />
               <div className="flex-1 space-y-3">
                 <div className="flex items-center gap-3">
                   <h1 className={`text-2xl font-serif font-bold tracking-wide transition-colors ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{user?.name || 'User Profile'}</h1>
@@ -435,20 +485,24 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
                 <div className={`flex flex-wrap items-center gap-2 text-xs transition-colors ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                   
                   {/* LOCATION INPUT */}
-                  <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${isDarkMode ? 'bg-[#0a121c] border-white/5 text-slate-200' : 'bg-white border-slate-200 text-slate-700'} ${isEditable && !isPreviewMode ? 'border-white/20 focus-within:border-[#ea6036]' : ''}`}>
+                  <div id="profile-section-location" className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${isDarkMode ? 'bg-[#0a121c] border-white/5 text-slate-200' : 'bg-white border-slate-200 text-slate-700'} ${isEditable && !isPreviewMode ? 'border-white/20 focus-within:border-[#ea6036]' : ''}`}>
                     <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
                     {isEditable && !isPreviewMode ? (
-                      <input 
-                        type="text" 
-                        aria-label="Profile location"
-                        aria-invalid={Boolean(profileErrors.location)}
-                        aria-describedby={profileErrors.location ? 'profile-location-error' : undefined}
-                        value={location} 
-                        maxLength={120}
-                        onChange={(e) => setLocation(e.target.value)} 
-                        placeholder="City / Remote" 
-                        className={`bg-transparent border-none focus:outline-none w-28 text-xs ${isDarkMode ? 'text-slate-200 placeholder:text-slate-600' : 'text-slate-900 placeholder:text-slate-400'}`} 
+                      <>
+                      <RequiredMark />
+                      <PhLocationSelect
+                        includeRemote
+                        ariaLabel="Profile location"
+                        invalid={Boolean(profileErrors.location)}
+                        describedBy={profileErrors.location ? 'profile-location-error' : undefined}
+                        value={location}
+                        onChange={setLocation}
+                        placeholder="Select city"
+                        isDarkMode={isDarkMode}
+                        className="w-48"
+                        inputClassName={`w-full bg-transparent border-none focus:outline-none text-xs ${isDarkMode ? 'text-slate-200 placeholder:text-slate-600' : 'text-slate-900 placeholder:text-slate-400'}`}
                       />
+                      </>
                     ) : (
                       <span>{location || "Add Location"}</span>
                     )}
@@ -461,9 +515,11 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
                   </div>
 
                   {/* PHONE INPUT */}
-                  <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${isDarkMode ? 'bg-[#0a121c] border-white/5 text-slate-200' : 'bg-white border-slate-200 text-slate-700'} ${isEditable && !isPreviewMode ? 'border-white/20 focus-within:border-[#ea6036]' : ''}`}>
+                  <div id="profile-section-phone" className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${isDarkMode ? 'bg-[#0a121c] border-white/5 text-slate-200' : 'bg-white border-slate-200 text-slate-700'} ${isEditable && !isPreviewMode ? 'border-white/20 focus-within:border-[#ea6036]' : ''}`}>
                     <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"></path></svg>
                     {isEditable && !isPreviewMode ? (
+                      <>
+                      <RequiredMark />
                       <input 
                         type="tel" 
                         aria-label="Profile phone number"
@@ -475,6 +531,7 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
                         placeholder="+63 900 000 0000" 
                         className={`bg-transparent border-none focus:outline-none w-32 text-xs ${isDarkMode ? 'text-slate-200 placeholder:text-slate-600' : 'text-slate-900 placeholder:text-slate-400'}`} 
                       />
+                      </>
                     ) : (
                       <span>{phone || "Add Phone Number"}</span>
                     )}
@@ -532,12 +589,19 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
             </div>
           </div>
 
-          <div className={`rounded-2xl p-6 transition-colors ${isDarkMode ? 'bg-[#121b27] border border-white/5' : 'bg-slate-50 border border-slate-200'}`}>
+          {!isPreviewMode && !isRecruiterView && (
+            <div>
+              <ProfileCompletionMeter completion={completion} onSelect={goToSection} isDarkMode={isDarkMode} />
+              <p className={`mt-2 text-[11px] ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}><RequiredMark /> Required for a complete profile.</p>
+            </div>
+          )}
+
+          <div id="profile-section-resume" className={`rounded-2xl p-6 transition-colors ${isDarkMode ? 'bg-[#121b27] border border-white/5' : 'bg-slate-50 border border-slate-200'}`}>
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className={`text-sm font-bold flex items-center gap-2 transition-colors ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                   <svg className="w-4 h-4 text-[#ea6036]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
-                  Your Resume
+                  Your Resume {!isPreviewMode && <RequiredMark />}
                 </h2>
                 <p className={`text-[11px] mt-0.5 transition-colors ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Upload a PDF. ResuMatch reads it with AI to fill in your experience, education and skills.</p>
               </div>
@@ -658,13 +722,13 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
             <div className={`flex items-center justify-between border-b pr-4 transition-colors ${isDarkMode ? 'border-[#1b2b3b]' : 'border-slate-200'}`}>
               <div className="flex overflow-x-auto hide-scrollbar">
                 <button onClick={() => setActiveTab('experience')} className={`flex items-center gap-2 px-5 py-4 text-xs font-semibold transition-colors whitespace-nowrap ${activeTab === 'experience' ? (isDarkMode ? 'text-[#ea6036] border-b-2 border-[#ea6036] bg-white/5' : 'text-[#ea6036] border-b-2 border-[#ea6036] bg-slate-100') : (isDarkMode ? 'text-slate-400 hover:text-white hover:bg-white/5' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100')}`}>
-                  Work Experience {experiences.length > 0 && <span className={`px-2 py-0.5 rounded ml-1 ${isDarkMode ? 'bg-[#1a2636] text-slate-300' : 'bg-slate-200 text-slate-700'}`}>{experiences.length}</span>}
+                  Work Experience {!isPreviewMode && <RequiredMark />} {experiences.length > 0 && <span className={`px-2 py-0.5 rounded ml-1 ${isDarkMode ? 'bg-[#1a2636] text-slate-300' : 'bg-slate-200 text-slate-700'}`}>{experiences.length}</span>}
                 </button>
                 <button onClick={() => setActiveTab('education')} className={`flex items-center gap-2 px-5 py-4 text-xs font-semibold transition-colors whitespace-nowrap ${activeTab === 'education' ? (isDarkMode ? 'text-[#ea6036] border-b-2 border-[#ea6036] bg-white/5' : 'text-[#ea6036] border-b-2 border-[#ea6036] bg-slate-100') : (isDarkMode ? 'text-slate-400 hover:text-white hover:bg-white/5' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100')}`}>
-                  Education {education.length > 0 && <span className={`px-2 py-0.5 rounded ml-1 ${isDarkMode ? 'bg-[#1a2636] text-slate-300' : 'bg-slate-200 text-slate-700'}`}>{education.length}</span>}
+                  Education {!isPreviewMode && <RequiredMark />} {education.length > 0 && <span className={`px-2 py-0.5 rounded ml-1 ${isDarkMode ? 'bg-[#1a2636] text-slate-300' : 'bg-slate-200 text-slate-700'}`}>{education.length}</span>}
                 </button>
                 <button onClick={() => setActiveTab('skills')} className={`flex items-center gap-2 px-5 py-4 text-xs font-semibold transition-colors whitespace-nowrap ${activeTab === 'skills' ? (isDarkMode ? 'text-[#ea6036] border-b-2 border-[#ea6036] bg-white/5' : 'text-[#ea6036] border-b-2 border-[#ea6036] bg-slate-100') : (isDarkMode ? 'text-slate-400 hover:text-white hover:bg-white/5' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100')}`}>
-                  Skills {skills.length > 0 && <span className="bg-[#1b4332] text-[#4fa784] px-2 py-0.5 rounded ml-1">{skills.length}</span>}
+                  Skills {!isPreviewMode && <RequiredMark />} {skills.length > 0 && <span className="bg-[#1b4332] text-[#4fa784] px-2 py-0.5 rounded ml-1">{skills.length}</span>}
                 </button>
                 <button onClick={() => setActiveTab('links')} className={`flex items-center gap-2 px-5 py-4 text-xs font-semibold transition-colors whitespace-nowrap ${activeTab === 'links' ? (isDarkMode ? 'text-[#ea6036] border-b-2 border-[#ea6036] bg-white/5' : 'text-[#ea6036] border-b-2 border-[#ea6036] bg-slate-100') : (isDarkMode ? 'text-slate-400 hover:text-white hover:bg-white/5' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100')}`}>
                   Personal & Social Links
@@ -693,7 +757,7 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
               )}
             </div>
 
-            <div className="p-6 min-h-[300px]">
+            <div id="profile-section-details" className="p-6 min-h-[300px]">
               {isParsing ? (
                 <div className={`flex flex-col items-center justify-center h-full py-16 transition-colors ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                   <svg className="animate-spin w-10 h-10 mb-4 text-[#ea6036]" fill="none" viewBox="0 0 24 24">
@@ -717,9 +781,13 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
                           
                           {isEditingData && !isPreviewMode ? (
                             <div className="space-y-3 pr-8">
+                              <label className={`block text-xs font-semibold ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>Job title <RequiredMark />
                               <input type="text" value={job.title} onChange={e => handleExpChange(index, 'title', e.target.value)} maxLength={150} placeholder="Job Title" className={`w-full bg-transparent border-b text-sm font-bold focus:outline-none focus:border-[#ea6036] pb-1 ${isDarkMode ? 'border-white/10 text-white' : 'border-slate-300 text-slate-900'}`} />
+                              </label>
                               {profileErrors[`experience_${index}_title`] && <p role="alert" className="text-xs text-red-500">{profileErrors[`experience_${index}_title`]}</p>}
+                              <label className={`block text-xs font-semibold ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>Company <RequiredMark />
                               <input type="text" value={job.company} onChange={e => handleExpChange(index, 'company', e.target.value)} maxLength={120} placeholder="Company" className={`w-full bg-transparent border-b text-[#ea6036] text-xs font-semibold focus:outline-none focus:border-[#ea6036] pb-1 ${isDarkMode ? 'border-white/10' : 'border-slate-300'}`} />
+                              </label>
                               {profileErrors[`experience_${index}_company`] && <p role="alert" className="text-xs text-red-500">{profileErrors[`experience_${index}_company`]}</p>}
                               <div className="flex gap-2">
                                 <input type="text" inputMode="numeric" aria-label="Start date" value={job.startDate || ''} onChange={e => handleExpChange(index, 'startDate', e.target.value)} maxLength={7} placeholder="Start YYYY or YYYY-MM" aria-invalid={Boolean(profileErrors[`experience_${index}_startDate`])} className={`w-1/2 bg-transparent border-b text-[11px] focus:outline-none focus:border-[#ea6036] pb-1 ${isDarkMode ? 'border-white/10 text-slate-400' : 'border-slate-300 text-slate-500'}`} />
@@ -778,9 +846,13 @@ export const ProfileModal = ({ user, onClose, onProfileChanged, isDarkMode = tru
                           
                           {isEditingData && !isPreviewMode ? (
                             <div className="space-y-3 pr-8">
+                              <label className={`block text-xs font-semibold ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>Degree <RequiredMark />
                               <input type="text" value={edu.degree ?? [edu.degreeLevel, edu.fieldOfStudy].filter(Boolean).join(' in ')} onChange={e => handleEduChange(index, 'degree', e.target.value)} maxLength={150} placeholder="Degree / Certificate" className={`w-full bg-transparent border-b text-sm font-bold focus:outline-none focus:border-[#ea6036] pb-1 ${isDarkMode ? 'border-white/10 text-white' : 'border-slate-300 text-slate-900'}`} />
+                              </label>
                               {profileErrors[`education_${index}_degree`] && <p role="alert" className="text-xs text-red-500">{profileErrors[`education_${index}_degree`]}</p>}
+                              <label className={`block text-xs font-semibold ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>School <RequiredMark />
                               <input type="text" value={edu.school} onChange={e => handleEduChange(index, 'school', e.target.value)} maxLength={150} placeholder="School / University" className={`w-full bg-transparent border-b text-[#ea6036] text-xs font-semibold focus:outline-none focus:border-[#ea6036] pb-1 ${isDarkMode ? 'border-white/10' : 'border-slate-300'}`} />
+                              </label>
                               {profileErrors[`education_${index}_school`] && <p role="alert" className="text-xs text-red-500">{profileErrors[`education_${index}_school`]}</p>}
                               <input type="text" value={edu.year} onChange={e => handleEduChange(index, 'year', e.target.value)} maxLength={60} placeholder="Years Attended" className={`w-full bg-transparent border-b text-[11px] focus:outline-none focus:border-[#ea6036] pb-1 ${isDarkMode ? 'border-white/10 text-slate-400' : 'border-slate-300 text-slate-500'}`} />
                               {profileErrors[`education_${index}_year`] && <p role="alert" className="text-xs text-red-500">{profileErrors[`education_${index}_year`]}</p>}

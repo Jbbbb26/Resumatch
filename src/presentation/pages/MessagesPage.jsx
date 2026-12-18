@@ -161,8 +161,10 @@ function Thread({ conversation, userId, isDarkMode, onBack, onPosition, position
   const submit = async (event) => {
     event?.preventDefault();
     if (!draft.trim() || isSending || readOnlyStatus) return;
-    const ok = await send(draft);
-    if (ok) setDraft('');
+    const text = draft;
+    setDraft('');
+    const ok = await send(text);
+    if (!ok) setDraft((current) => current || text);
     inputRef.current?.focus();
   };
 
@@ -217,9 +219,11 @@ function Thread({ conversation, userId, isDarkMode, onBack, onPosition, position
                     </p>
                   </div>
                 </div>
-                {mine && <p className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${message.read_at ? 'text-[#ea6036]' : muted}`} aria-label={message.read_at ? seenAgo(message.read_at, now) : 'Sent'}>
-                  <span aria-hidden="true">{message.read_at ? '✓✓' : '✓'}</span>{latestReadMine && <span>{seenAgo(message.read_at, now)}</span>}
-                </p>}
+                {mine && (message.pending
+                  ? <p className={`mt-1 text-right text-[11px] ${muted}`}>Sending…</p>
+                  : <p className={`mt-1 flex items-center justify-end gap-1 text-[11px] ${message.read_at ? 'text-[#ea6036]' : muted}`} aria-label={message.read_at ? seenAgo(message.read_at, now) : 'Sent'}>
+                    <span aria-hidden="true">{message.read_at ? '✓✓' : '✓'}</span>{latestReadMine && <span>{seenAgo(message.read_at, now)}</span>}
+                  </p>)}
               </div>
             );
           })}

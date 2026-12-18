@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { buildApplicationSnapshot, getMissingInformation } from './src/data/applicationSnapshot.js';
-import { resolveActiveResume, resumeVersionPrefix } from './src/data/activeResume.js';
+import { profileFullName, resolveActiveResume, resumeVersionPrefix, uploadResumeVersion } from './src/data/activeResume.js';
 import { inspectPdf } from './resumeParser.js';
 import { analyzeJobsForCandidate } from './matchAnalysis.js';
 import { matchSnapshotFromAnalysis } from './src/data/applicationMatchSnapshot.js';
@@ -50,7 +49,6 @@ export function createSubmitApplicationHandler({ supabase, ai, analyze = analyze
       const prefix = resumeVersionPrefix(candidateId);
       let snapshotPath = file.name;
       if (!snapshotPath.startsWith(prefix)) {
-        snapshotPath = prefix + randomUUID() + '.pdf';
         const { data: legacyFile, error: downloadError } = await bucket.download(file.name);
         if (downloadError || !legacyFile) return fail(422, 'Upload a readable PDF resume before applying.');
         const buffer = Buffer.from(await legacyFile.arrayBuffer());
@@ -59,8 +57,9 @@ export function createSubmitApplicationHandler({ supabase, ai, analyze = analyze
         } catch {
           return fail(422, 'Upload a readable PDF resume before applying.');
         }
-        const { error: copyError } = await bucket.upload(snapshotPath, buffer, { contentType: 'application/pdf', upsert: false });
+        const { path: copiedPath, error: copyError } = await uploadResumeVersion(bucket, candidateId, profileFullName(profile), buffer);
         if (copyError) throw copyError;
+        snapshotPath = copiedPath;
       }
 
       const { data, error: submitError } = await supabase.rpc('submit_reviewed_application', {

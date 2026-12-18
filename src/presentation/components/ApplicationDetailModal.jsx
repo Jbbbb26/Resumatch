@@ -5,7 +5,7 @@ import { fetchPublicEmployers } from '../../data/services/publicData.js';
 
 const STEPS = ['Applied', 'Screening', 'Interview', 'Offer', 'Hired'];
 const REAPPLY_COOLDOWN_DAYS = 30;
-const WITHDRAWABLE = ['Applied', 'Screening', 'Interview'];
+const WITHDRAWABLE = ['Applied', 'Screening', 'Interview', 'Offer'];
 
 const formatDate = (value, options) => (value ? new Date(value).toLocaleString(undefined, options) : '');
 const isUrl = (value) => /^https?:\/\//i.test(String(value || '').trim());
@@ -46,8 +46,8 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
 
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      setIsLoading(true);
+    const load = async ({ silent = false } = {}) => {
+      if (!silent) setIsLoading(true);
       setError('');
       const { data, error: loadError } = await supabase
         .from('applications')
@@ -56,6 +56,7 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
         .maybeSingle();
       if (cancelled) return;
       if (loadError || !data) {
+        if (silent) return; // keep showing what is already loaded
         setError(loadError?.message || 'This application could not be found.');
         setIsLoading(false);
         return;
@@ -72,7 +73,7 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
     // Stay current if the recruiter changes something while this is open.
     const channel = supabase
       .channel(`application-detail-${applicationId}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'applications', filter: `id=eq.${applicationId}` }, () => load())
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'applications', filter: `id=eq.${applicationId}` }, () => load({ silent: true }))
       .subscribe();
     return () => { cancelled = true; supabase.removeChannel(channel); };
   }, [applicationId]);
@@ -261,7 +262,7 @@ export function ApplicationDetailModal({ applicationId, isDarkMode, onClose, onC
                   <div role="alertdialog" aria-labelledby="withdraw-confirm-title" className={`mt-4 rounded-xl border p-4 ${isDarkMode ? 'border-red-900/60 bg-red-950/20' : 'border-red-200 bg-red-50'}`}>
                     <p id="withdraw-confirm-title" className={`text-sm font-bold ${isDarkMode ? 'text-red-200' : 'text-red-700'}`}>Withdraw your application for {title}?</p>
                     <p className={`mt-1 text-xs ${isDarkMode ? 'text-red-200/80' : 'text-red-700/80'}`}>
-                      The recruiter will be notified and you'll be removed from their hiring pipeline{status === 'Interview' ? ', including your scheduled interview' : ''}. You can apply again later if the job is still open.
+                      The recruiter will be notified and you'll be removed from their hiring pipeline{status === 'Interview' ? ', including your scheduled interview' : status === 'Offer' ? ', and this offer will be turned down' : ''}. You can apply again later if the job is still open.
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button type="button" onClick={withdraw} disabled={isWithdrawing} className="rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-60">

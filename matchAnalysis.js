@@ -4,7 +4,9 @@
 // 2. The candidate's resume is split into evidence items (skills, duties, education, summary).
 // 3. Every line and item is embedded with the same Gemini model used for job/resume vectors.
 // 4. Prose requirements use their closest resume evidence by cosine similarity;
-//    short named skills need literal evidence before they count as covered.
+//    short named skills need that name (or another name for it) to count as
+//    covered, and a closely related skill counts as partly covered.
+//    Lines asking for years of experience are checked against the work dates.
 // 5. The score is the weighted requirement coverage plus a small share of the
 //    overall resume-to-job similarity from the stored embeddings.
 //
@@ -13,9 +15,12 @@
 
 import { createHash } from 'node:crypto';
 import { normalizeForEmbedding } from './embeddingText.js';
+import { otherSkillNames, skillsShowing } from './src/data/skillAliases.js';
+import { stripHiddenBlocks } from './src/data/services/richText.js';
+import { jobSpan, requiredYears, yearsCovered } from './workYears.js';
 
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
-const ANALYSIS_VERSION = 7;
+const ANALYSIS_VERSION = 8;
 const EMBED_CONCURRENCY = 6; // parallel Gemini requests
 
 // Similarity calibration for short text pairs. These are not domain rules: they
@@ -30,13 +35,18 @@ export const MATCH_SETTINGS = Object.freeze({
   ceiling: num('MATCH_SIM_CEILING', 0.85), // at or above: full credit
   metAt: num('MATCH_SIM_MET', 0.8),
   partialAt: num('MATCH_SIM_PARTIAL', 0.73),
+  // Two skill names this similar are related. Lower values are unsafe: "Java" and
+  // "JavaScript" score 0.81, "C++" and "C#" 0.856, while "MySQL" and "SQL" score 0.875.
+  relatedSkillAt: num('MATCH_SIM_RELATED_SKILL', 0.86),
+  relatedSkillCredit: 0.5,
   coverageWeight: 0.85,
   overallWeight: 0.15,
   requirementWeight: 1,
   responsibilityWeight: 0.5,
   maxRequirements: 15,
   maxResponsibilities: 10,
-  maxEvidence: 60,
+  maxEvidence: 60, // resume lines other than skills
+  maxSkills: 100,
 });
 
 const clamp01 = (value) => Math.max(0, Math.min(1, value));
@@ -48,7 +58,7 @@ const decodeEntities = (text) => text
   .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'");
 
 export function plainText(value) {
-  return decodeEntities(String(value ?? '')
+  return decodeEntities(stripHiddenBlocks(value)
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
     .replace(/<[^>]+>/g, ' '));
@@ -101,25 +111,62 @@ export function jobItems(job) {
 }
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
-const skillName = (skill) => (typeof skill === 'string' ? skill : skill?.name || '').trim();
+const skillName = (skill) => (typeof skill === 'string' ? skill : skill?.name || '').replace(/\s+/g, ' ').trim();
+
+const workEntries = (profile) => {
+  const saved = profile?.resume_data?.experience;
+  return (Array.isArray(saved) ? saved : asArray(profile?.experience)).filter(Boolean);
+};
+const jobTitle = (entry) => [entry?.title, entry?.company && `at ${entry.company}`].filter(Boolean).join(' ');
+
+/** The candidate's jobs with their dates. Evidence items point to these by index (`jobs`). */
+export function resumeJobs(profile) {
+  return workEntries(profile).map((entry) => ({
+    label: jobTitle(entry), startDate: entry.startDate ?? '', endDate: entry.endDate ?? '',
+  }));
+}
+
+// Long resumes: drop duties from the oldest job first. Titles, education and the
+// summary stay, and skills are never part of this limit.
+function trimDuties(items, jobs) {
+  let excess = items.length - MATCH_SETTINGS.maxEvidence;
+  if (excess <= 0) return items;
+  const started = jobs.map((job) => jobSpan(job)?.[0] ?? null);
+  // Jobs without readable dates keep resume order, which is newest first.
+  const age = (index) => jobs.filter((_, other) => other !== index && (started[index] !== null && started[other] !== null
+    ? started[other] > started[index] || (started[other] === started[index] && other < index)
+    : other < index)).length;
+  const oldestFirst = jobs.map((_, index) => index).sort((a, b) => age(b) - age(a));
+  const dropped = new Set();
+  for (const index of oldestFirst) {
+    for (const item of items.filter((entry) => entry.duty && entry.jobs[0] === index).reverse()) {
+      if (excess <= 0) break;
+      dropped.add(item);
+      excess -= 1;
+    }
+  }
+  return items.filter((item) => !dropped.has(item)).slice(0, MATCH_SETTINGS.maxEvidence);
+}
 
 export function resumeItems(profile) {
   const resume = profile?.resume_data && typeof profile.resume_data === 'object' ? profile.resume_data : {};
   const items = [];
-  const add = (text, type) => {
+  const add = (text, type, job = null, duty = false) => {
     const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
-    if (clean && !items.some((item) => item.text === clean)) items.push({ text: clean, type });
+    if (!clean) return;
+    const existing = items.find((item) => item.text === clean);
+    if (existing) { if (job !== null && existing.jobs) existing.jobs.push(job); return; }
+    items.push({ text: clean, type, ...(job === null ? {} : { jobs: [job], duty }) });
   };
 
   const summary = resume.summary ?? resume.professionalSummary ?? profile?.summary ?? '';
   for (const sentence of plainText(summary).split(/(?<=[.!?])\s+/)) if (wordCount(sentence) >= 3) add(sentence, 'summary');
 
-  for (const entry of Array.isArray(resume.experience) ? resume.experience : asArray(profile?.experience)) {
-    const title = [entry?.title, entry?.company && `at ${entry.company}`].filter(Boolean).join(' ');
-    if (title) add(title, 'experience');
-    const duties = [...asArray(entry?.responsibilities), entry?.description].filter(Boolean);
-    for (const duty of duties) add(entry?.title ? `${entry.title}: ${duty}` : duty, 'experience');
-  }
+  workEntries(profile).forEach((entry, job) => {
+    add(jobTitle(entry), 'experience', job);
+    const duties = [...asArray(entry.responsibilities), entry.description].filter(Boolean);
+    for (const duty of duties) add(entry.title ? `${entry.title}: ${duty}` : duty, 'experience', job, true);
+  });
 
   for (const entry of Array.isArray(resume.education) ? resume.education : asArray(profile?.education)) {
     add([entry?.degree, entry?.degreeLevel, entry?.fieldOfStudy || entry?.field, entry?.school && `from ${entry.school}`]
@@ -128,9 +175,10 @@ export function resumeItems(profile) {
 
   const skills = [...new Set(asArray(Array.isArray(resume.skills) ? resume.skills : profile?.skills)
     .map(skillName).filter(Boolean))];
-  for (const skill of skills) add(skill, 'skill');
-
-  return items.slice(0, MATCH_SETTINGS.maxEvidence);
+  const background = trimDuties(items, resumeJobs(profile));
+  const known = new Set(background.map((item) => item.text));
+  return [...background, ...skills.filter((skill) => !known.has(skill)).slice(0, MATCH_SETTINGS.maxSkills)
+    .map((text) => ({ text, type: 'skill' }))];
 }
 
 /* ------------------------------------------------------------------ math */
@@ -163,13 +211,39 @@ const namedSkillRequirement = (requirement) => ['required_skill', 'preferred_ski
   || (requirement.source === 'requirement' && wordCount(requirement.text) <= 2
     && /^[\p{L}\p{N}+#. /-]+$/u.test(requirement.text)
     && !/\b(years?|degree|experience|license|certification)\b/i.test(requirement.text));
-const namedSkillEvidence = (name, evidence) => {
-  const tokens = String(name).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}+#]+/gu) || [];
+const skillPattern = (name, flags) => {
+  const tokens = String(name).normalize('NFKC').match(/[\p{L}\p{N}+#]+/gu) || [];
   if (!tokens.length) return null;
   const escaped = tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}+#])${escaped.join('[\\s.\\/-]*')}(?![\\p{L}\\p{N}+#])`, 'iu');
-  return evidence.find((item) => pattern.test(item.text)) || null;
+  // The "JS" in "Node.js" is not JavaScript.
+  const before = /^js$/i.test(name) ? '\\p{L}\\p{N}+#.' : '\\p{L}\\p{N}+#';
+  return new RegExp(`(?<![${before}])${escaped.join('[\\s.\\/-]*')}(?![\\p{L}\\p{N}+#])`, flags);
 };
+const namedSkillEvidence = (name, evidence) => {
+  const pattern = skillPattern(name, 'iu');
+  return (pattern && evidence.find((item) => pattern.test(item.text))) || null;
+};
+// A skill we look for on the candidate's behalf. Outside the skills list it must be
+// written as a name: "Excel", not "excel at". These are also everyday or company
+// names ("LBC Express"), so they only count inside the skills list.
+const SKILLS_LIST_ONLY = new Set(['Go', 'Express', 'Node']);
+const knownSkillEvidence = (name, evidence) => {
+  const listed = skillPattern(name, 'iu');
+  const written = SKILLS_LIST_ONLY.has(name) ? null : skillPattern(name, 'u');
+  return evidence.find((item) => (item.type === 'skill' ? listed : written)?.test(item.text)) || null;
+};
+const firstEvidence = (names, evidence) => {
+  for (const name of names) {
+    const found = knownSkillEvidence(name, evidence);
+    if (found) return found;
+  }
+  return null;
+};
+/** A skill that shows some, but not full, knowledge of the named one. */
+const relatedSkillEvidence = (requirement, evidence) =>
+  firstEvidence(skillsShowing(requirement.text).flatMap((skill) => [skill, ...otherSkillNames(skill)]), evidence)
+  || evidence.find((item) => item.type === 'skill'
+    && (cosine(requirement.vector, item.vector) ?? 0) >= MATCH_SETTINGS.relatedSkillAt) || null;
 const singular = (word) => word.length > 4 && word.endsWith('s') ? word.slice(0, -1) : word;
 const genericWords = new Set(['ability', 'about', 'after', 'also', 'clear', 'clearly', 'degree', 'equivalent',
   'experience', 'hands', 'have', 'least', 'more', 'practical', 'required', 'skill', 'skills', 'their',
@@ -208,8 +282,43 @@ function relatedTextEvidence(requirement, evidence, similarity) {
     evidenceWords(item.text).map(singular).includes(word)))) || null;
 }
 
-/** Pure scoring step: requirement vectors vs. resume vectors. */
-export function scoreAnalysis({ requirements, evidence, overallSimilarity }) {
+// Words in a years-of-experience line that do not say which kind of experience.
+const yearsFiller = new Set([...genericWords, 'minimum', 'relevant', 'related', 'similar', 'professional', 'proven',
+  'strong', 'solid', 'total', 'overall', 'field', 'role', 'position', 'industry', 'preferably', 'preferred', 'must',
+  'working', 'background', 'same', 'plus', 'from', 'over', 'than', 'least', 'full', 'time', ...'one two three four five six seven eight nine ten'.split(' ')]);
+
+/**
+ * Compare "3 years of experience in X" with the dates of the jobs related to X.
+ * Null when the line asks for no years or the resume cannot answer it.
+ */
+function workYears(requirement, evidence, jobs, now) {
+  const needed = requirement.source === 'requirement' ? requiredYears(requirement.text) : null;
+  if (needed === null || !jobs.length) return null;
+  const topic = evidenceWords(requirement.text).map(singular).filter((word) => word.length >= 3 && !yearsFiller.has(word));
+  const support = new Map(); // job index → its closest resume line
+  for (const item of evidence) {
+    if (!item.jobs) continue;
+    const similarity = cosine(requirement.vector, item.vector) ?? 0;
+    const words = evidenceWords(item.text).map(singular);
+    const related = !topic.length || similarity >= MATCH_SETTINGS.partialAt
+      || (similarity >= 0.7 && topic.some((word) => words.includes(word)));
+    if (!related) continue;
+    for (const job of item.jobs) if (!support.has(job) || similarity > support.get(job).similarity) support.set(job, { item, similarity });
+  }
+  if (!support.size) return null;
+  const spans = [...support.keys()].map((job) => jobSpan(jobs[job], now));
+  const found = yearsCovered(spans.filter(Boolean));
+  // A related job without readable dates could make up the difference.
+  if (found < needed && spans.includes(null)) return null;
+  const best = [...support.values()].sort((x, y) => y.similarity - x.similarity)[0].item;
+  return { needed, found, best };
+}
+
+/**
+ * Pure scoring step: requirement vectors vs. resume vectors.
+ * `jobs` (see resumeJobs) holds the work dates for years-of-experience lines.
+ */
+export function scoreAnalysis({ requirements, evidence, overallSimilarity, jobs = [], now = new Date() }) {
   const rows = requirements.map((requirement) => {
     let best = null;
     for (const item of evidence) {
@@ -218,13 +327,33 @@ export function scoreAnalysis({ requirements, evidence, overallSimilarity }) {
     }
     const similarity = best?.similarity ?? 0;
     if (namedSkillRequirement(requirement)) {
-      const support = namedSkillEvidence(requirement.text, evidence);
+      const exact = namedSkillEvidence(requirement.text, evidence) || firstEvidence(otherSkillNames(requirement.text), evidence);
+      const support = exact || relatedSkillEvidence(requirement, evidence);
       return {
         text: requirement.text, source: requirement.source, weight: requirement.weight,
         similarity: Math.round(similarity * 1000) / 1000,
-        credit: support ? 1 : 0, status: support ? 'met' : 'missing',
+        credit: exact ? 1 : support ? MATCH_SETTINGS.relatedSkillCredit : 0,
+        status: exact ? 'met' : support ? 'partial' : 'missing',
         matchMethod: 'named_skill', evidence: support?.text || null,
         evidenceType: support?.type || null,
+      };
+    }
+    const years = workYears(requirement, evidence, jobs, now);
+    if (years) {
+      const enough = years.found >= years.needed;
+      // "A degree and 3 years": both are needed. "A degree or 3 years": either will do.
+      const asksDegree = /\b(degree|diploma|bachelor|master|doctorate)\b/i.test(requirement.text);
+      const degree = asksDegree ? explicitDegreeEvidence(requirement.text, evidence) : null;
+      const either = /\bor\b/i.test(requirement.text) && !/\band\b/i.test(requirement.text);
+      const share = enough ? 1 : years.found / years.needed;
+      const rowCredit = !asksDegree ? share : either ? Math.max(share, degree ? 1 : 0) : (share + (degree ? 1 : 0)) / 2;
+      return {
+        text: requirement.text, source: requirement.source, weight: requirement.weight,
+        similarity: Math.round(similarity * 1000) / 1000,
+        credit: Math.round(rowCredit * 1000) / 1000,
+        status: rowCredit >= 1 ? 'met' : rowCredit > 0 ? 'partial' : 'missing',
+        matchMethod: 'years', yearsNeeded: years.needed, yearsFound: years.found,
+        evidence: years.best.text, evidenceType: years.best.type,
       };
     }
     let status = best ? statusFor(similarity) : 'missing';
@@ -292,6 +421,19 @@ function stepError(step, error) {
   return wrapped;
 }
 
+/**
+ * What the user sees when matching fails: { status, message }. The full error
+ * (Gemini's JSON included) belongs in the server log, not on the page.
+ */
+export function matchErrorResponse(error) {
+  for (let e = error; e; e = e.cause) {
+    if (e.status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(e.message || '')) {
+      return { status: 503, message: 'Match scores are busy right now. Try again in a minute.' };
+    }
+  }
+  return { status: 500, message: 'Could not calculate your match right now. Try again later.' };
+}
+
 // Network blips (DNS hiccups, timeouts, resets) and Gemini overload are worth retrying.
 const TRANSIENT_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED',
   'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT']);
@@ -337,7 +479,7 @@ async function embedTexts(ai, texts) {
   return normalizedTexts.map((text) => vectorCache.get(text));
 }
 
-function inputHash(job, jobList, evidence, resumeEmbedding) {
+function inputHash(job, jobList, evidence, resumeEmbedding, workDates) {
   const { maxEvidence, ...settings } = MATCH_SETTINGS; // eslint-disable-line no-unused-vars
   return createHash('sha256').update(JSON.stringify({
     v: ANALYSIS_VERSION, model: EMBEDDING_MODEL, settings,
@@ -346,6 +488,8 @@ function inputHash(job, jobList, evidence, resumeEmbedding) {
     resumeEmbedding,
     job: jobList.map(({ text, source }) => [text, source]),
     resume: evidence.map(({ text, type }) => [text, type]),
+    // Only jobs that ask for years depend on the work dates.
+    ...(jobList.some(({ text, source }) => source === 'requirement' && requiredYears(text) !== null) ? { workDates } : {}),
   })).digest('hex');
 }
 
@@ -375,6 +519,13 @@ export async function analyzeJobsForCandidate({ supabase, ai, candidateId, jobId
   if (cacheError) throw stepError('Supabase read of job_match_analysis (has the migration been run?)', cacheError);
 
   const evidence = resumeItems(profile);
+  const workHistory = resumeJobs(profile);
+  const now = new Date();
+  const currentEnd = now.getFullYear() * 12 + now.getMonth();
+  // Someone still working gains experience, so their years are checked again each quarter.
+  const workDates = [workHistory.map(({ startDate, endDate }) => [startDate, endDate]),
+    workHistory.some((entry) => jobSpan(entry, now)?.[1] === currentEnd)
+      ? `${now.getFullYear()}-Q${Math.floor(now.getMonth() / 3) + 1}` : ''];
   const cacheByJob = new Map((cached || []).map((row) => [row.job_id, row]));
   const results = {};
   const pending = [];
@@ -383,7 +534,7 @@ export async function analyzeJobsForCandidate({ supabase, ai, candidateId, jobId
     if (job.status && job.status !== 'active') continue;
     if (job.is_archived) continue;
     const items = jobItems(job);
-    const hash = inputHash(job, items, evidence, profile?.resume_embedding);
+    const hash = inputHash(job, items, evidence, profile?.resume_embedding, workDates);
     const hit = cacheByJob.get(job.id);
     if (hit && hit.input_hash === hash) results[job.id] = toResult(hit);
     else pending.push({ job, items, hash });
@@ -403,7 +554,7 @@ export async function analyzeJobsForCandidate({ supabase, ai, candidateId, jobId
     const requirements = items.map((item, index) => ({ ...item, vector: vectors[offset + index] }));
     offset += items.length;
     const overallSimilarity = cosine(resumeVector, parseVector(job.job_embedding));
-    const analysis = scoreAnalysis({ requirements, evidence: evidenceVectors, overallSimilarity: overallSimilarity ?? NaN });
+    const analysis = scoreAnalysis({ requirements, evidence: evidenceVectors, overallSimilarity: overallSimilarity ?? NaN, jobs: workHistory, now });
 
     if (process.env.NODE_ENV !== 'production') {
       console.log(`[match-analysis] ${job.title}: score ${analysis.score}, coverage ${analysis.coverage}, overall ${analysis.overallSimilarity}`);

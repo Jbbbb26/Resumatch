@@ -9,6 +9,11 @@ const announce = () => window.dispatchEvent(new Event(MESSAGES_CHANGED_EVENT));
 export const MAX_MESSAGE_LENGTH = 2000;
 
 let channelSeq = 0;
+let pendingSeq = 0;
+// Live "message preview" channels, one per open conversation.
+const previewChannels = new Map();
+const previewTopic = (applicationId) => `message-preview:${applicationId}`;
+const PREVIEW_TTL_MS = 15_000;
 const channelName = (prefix) => `${prefix}-${Date.now()}-${(channelSeq += 1)}`;
 
 /** Live count of unread messages for the header badge. */
@@ -142,7 +147,8 @@ export function useThread(applicationId, userId, initialStatus) {
       if (loadError) {
         if (initial) setError(loadError.message);
       } else {
-        setMessages((current) => mergeMessages(current, data || []));
+        setMessages((current) => mergeMessages(current.filter((message) => !((message.pending || message.preview)
+          && (data || []).some((row) => row.sender_id === message.sender_id && row.body === message.body))), data || []));
         if (!document.hidden && data?.some((message) => message.recipient_id === userId && !message.read_at)) markRead();
       }
       if (initial) setIsLoading(false);
@@ -162,7 +168,9 @@ export function useThread(applicationId, userId, initialStatus) {
       .channel(channelName(`thread-${applicationId}`))
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `application_id=eq.${applicationId}` }, (payload) => {
         if (activeId.current !== applicationId) return;
-        setMessages((current) => mergeMessages(current, [payload.new]));
+        // The live copy of our own message can arrive before the insert reply: replace the "Sending…" copy.
+        setMessages((current) => mergeMessages(current.filter((message) => !((message.pending || message.preview)
+          && message.sender_id === payload.new.sender_id && message.body === payload.new.body)), [payload.new]));
         if (payload.new.recipient_id === userId && !document.hidden) markRead();
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `application_id=eq.${applicationId}` }, (payload) => {
@@ -173,8 +181,36 @@ export function useThread(applicationId, userId, initialStatus) {
       .subscribe((status) => { if (status === 'SUBSCRIBED') syncMessages(); });
     syncMessages(500, true);
 
+    // Fast path: the sender also pushes the message over the live connection,
+    // so it shows here without waiting for the database change feed. It is
+    // display-only until the saved row arrives (or it is withdrawn / expires).
+    const dropPreview = (clientId) => setMessages((current) => current.filter((item) => item.clientId !== clientId || !item.preview));
+    const preview = supabase
+      .channel(previewTopic(applicationId), { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'message' }, ({ payload }) => {
+        if (activeId.current !== applicationId || !payload?.clientId || payload.sender_id === userId) return;
+        if (payload.kind === 'retract') { dropPreview(payload.clientId); return; }
+        if (payload.kind === 'saved' && payload.message?.id) {
+          setMessages((current) => mergeMessages(current.filter((item) => item.clientId !== payload.clientId || !item.preview), [payload.message]));
+          if (!document.hidden) markRead();
+          return;
+        }
+        const body = String(payload.body || '').slice(0, MAX_MESSAGE_LENGTH);
+        if (!body) return;
+        setMessages((current) => (current.some((item) => item.clientId === payload.clientId) ? current : mergeMessages(current, [{
+          id: `preview-${payload.clientId}`, clientId: payload.clientId, preview: true,
+          application_id: applicationId, sender_id: payload.sender_id, recipient_id: userId,
+          body, created_at: payload.created_at || new Date().toISOString(), read_at: null,
+        }])));
+        setTimeout(() => { if (!cancelled) dropPreview(payload.clientId); }, PREVIEW_TTL_MS);
+      })
+      .subscribe();
+    previewChannels.set(applicationId, preview);
+
     return () => {
       cancelled = true;
+      previewChannels.delete(applicationId);
+      supabase.removeChannel(preview);
       clearInterval(pollTimer);
       clearInterval(receiptTimer);
       window.removeEventListener('focus', resumeSync);
@@ -183,28 +219,54 @@ export function useThread(applicationId, userId, initialStatus) {
     };
   }, [applicationId, userId, markRead, initialStatus]);
 
+  const statusRef = useRef(applicationStatus);
+  statusRef.current = applicationStatus;
+
+  // One round trip: the database trigger (guard_terminal_application_messages)
+  // already refuses messages on closed applications, so there is no separate
+  // status check first. The message shows at once as "Sending…" and is
+  // swapped for the saved row when the insert returns.
   const send = useCallback(async (text) => {
     const body = String(text || '').trim();
     if (!body || !applicationId) return false;
     if (body.length > MAX_MESSAGE_LENGTH) { setError(`Messages can be up to ${MAX_MESSAGE_LENGTH} characters.`); return false; }
-    setIsSending(true);
-    const { data: application, error: statusError } = await supabase.from('applications')
-      .select('status, stage').eq('id', applicationId).maybeSingle();
-    if (statusError || !application) { setError('Could not verify the application status. Try again.'); setIsSending(false); return false; }
-    setApplicationStatus(application);
-    if (terminalMessageStatus(application)) {
-      setError(`Messaging is read-only because this application is ${terminalMessageStatus(application)}.`);
-      setIsSending(false);
-      return false;
-    }
+    const known = statusRef.current;
+    const closed = terminalMessageStatus(typeof known === 'string' ? { status: known } : known);
+    if (closed) { setError(`Messaging is read-only because this application is ${closed}.`); return false; }
     setError('');
+    setIsSending(true);
+    const clientId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${(pendingSeq += 1)}`;
+    const tempId = `pending-${clientId}`;
+    const createdAt = new Date().toISOString();
+    setMessages((current) => mergeMessages(current, [{
+      id: tempId, application_id: applicationId, sender_id: userId, recipient_id: null,
+      body, created_at: createdAt, read_at: null, pending: true,
+    }]));
+    const preview = previewChannels.get(applicationId);
+    const push = (payload) => preview?.send({ type: 'broadcast', event: 'message', payload: { clientId, sender_id: userId, ...payload } })
+      .catch(() => {});
+    push({ kind: 'preview', body, created_at: createdAt });
     const { data, error: sendError } = await supabase.from('messages')
       .insert({ application_id: applicationId, sender_id: userId, recipient_id: userId, body }) // recipient is set by the database
       .select('id, application_id, sender_id, recipient_id, body, created_at, read_at')
       .single();
     setIsSending(false);
-    if (sendError) { setError(sendError.message || 'Message not sent.'); return false; }
-    setMessages((current) => mergeMessages(current, [data]));
+    if (sendError) {
+      push({ kind: 'retract' });
+      setMessages((current) => current.filter((message) => message.id !== tempId));
+      if (/read-only/i.test(sendError.message || '')) {
+        const { data: application } = await supabase.from('applications')
+          .select('status, stage').eq('id', applicationId).maybeSingle();
+        if (application) setApplicationStatus(application);
+        const status = terminalMessageStatus(application);
+        setError(status ? `Messaging is read-only because this application is ${status}.` : sendError.message);
+      } else {
+        setError(sendError.message || 'Message not sent.');
+      }
+      return false;
+    }
+    push({ kind: 'saved', message: data });
+    setMessages((current) => mergeMessages(current.filter((message) => message.id !== tempId), [data]));
     announce();
     return true;
   }, [applicationId, userId]);

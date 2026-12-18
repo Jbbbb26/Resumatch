@@ -28,7 +28,7 @@ begin
     or new.requirements is distinct from old.requirements
     or new.required_skills is distinct from old.required_skills
     or new.preferred_skills is distinct from old.preferred_skills
-    or new.job_embedding is distinct from old.job_embedding
+    or new.job_embedding::text is distinct from old.job_embedding::text
     or (old.status is distinct from new.status)
     or (old.is_archived is distinct from new.is_archived)
   ) then

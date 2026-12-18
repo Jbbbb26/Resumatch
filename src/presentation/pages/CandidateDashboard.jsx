@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { logoutUser, getCurrentUser, updateUserMetadata, createPublicProfile } from "../../data/services/authService";
+import { logoutUser, getCurrentUser, claimAccountRole, accountRole, createPublicProfile } from "../../data/services/authService";
 import { TopHeader } from "../components/TopHeader";
 import { ShareButton, jobShareUrl } from "../components/ShareButton";
 import { FilterModal, DEFAULT_JOB_FILTERS, countActiveFilters, jobMatchesFilters } from "../components/FilterModal";
@@ -9,7 +9,11 @@ import { finalMatchScoreOf, RECOMMENDATION_MIN_SCORE, selectStrongRecommendation
 import { ApplicationsModal } from "../components/ApplicationsModal";
 import { JobSkillTags } from '../components/JobSkillTags';
 import { ApplicationDetailModal } from "../components/ApplicationDetailModal";
+import { ApplicationPipelinePanel } from "../components/ApplicationPipelinePanel";
+import { PhLocationSelect } from "../components/PhLocationSelect";
 import { ProfileModal } from "../components/ProfileModal";
+import { ProfileCompletionMeter } from "../components/ProfileCompletionMeter";
+import { profileRowCompletion } from '../../data/profileCompletion';
 import { supabase } from "../../../supabaseClient.js";
 import { ApplicationFormModal } from "../components/ApplicationFormModal";
 import { JobDescription } from "../components/JobDescription";
@@ -22,15 +26,6 @@ import { jobTextOnly } from "../../data/services/jobText";
 import { MatchAnalysis } from "../components/MatchAnalysis";
 import { fetchPublicEmployers } from '../../data/services/publicData.js';
 
-const profileFields = ["firstName", "lastName", "resumeFileUrl", "resume_data", "skills", "experience"];
-
-const hasProfileValue = (value) => {
-  if (Array.isArray(value)) return value.length > 0;
-  if (value && typeof value === "object") return Object.keys(value).length > 0;
-  return Boolean(value);
-};
-
-const profileCompletion = (profile) => profile ? Math.round((profileFields.filter((field) => hasProfileValue(profile[field])).length / profileFields.length) * 100) : 0;
 const jobText = (job) => [job.title, job.company_name, jobTextOnly(job.description), jobTextOnly(job.requirements), job.location, job.work_type, job.employment_type].filter(Boolean).join(" ").toLowerCase();
 
 const formatShortDate = (value) => (value ? new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '');
@@ -499,8 +494,10 @@ export default function CandidateDashboard() {
   const [isDarkMode, setIsDarkMode] = useTheme();
   const [isFilterModalOpen, setFilterModalOpen] = useState(false);
   const [isProfileModalOpen, setProfileModalOpen] = useState(false);
+  const [profileSection, setProfileSection] = useState(null);
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
+  const completion = useMemo(() => (profile ? profileRowCompletion(profile) : null), [profile]);
   const [savedJobs, setSavedJobs] = useState([]);
   const [savingJobIds, setSavingJobIds] = useState([]);
   const savingJobIdsRef = useRef(new Set());
@@ -535,7 +532,9 @@ export default function CandidateDashboard() {
   const [quickApplyJobId, setQuickApplyJobId] = useState(null);
   const previousFocusRef = useRef(null);
   useEffect(() => {
-    const timer = window.setTimeout(() => setSearchTerms({ title: titleQuery, location: locationQuery }), 250);
+    // The visible list narrows instantly as the user types (see filteredJobs);
+    // the server search follows after a short pause in typing.
+    const timer = window.setTimeout(() => setSearchTerms({ title: titleQuery, location: locationQuery }), 120);
     return () => window.clearTimeout(timer);
   }, [titleQuery, locationQuery]);
   const { jobs: recommendationPool, setJobs: setRecommendationPool, isLoading: recommendationsBaseLoading,
@@ -674,12 +673,13 @@ export default function CandidateDashboard() {
         const response = await getCurrentUser();
 
         if (response.success && response.data) {
-          let metadata = response.data.user_metadata || {};
+          const metadata = response.data.user_metadata || {};
+          let role = accountRole(response.data);
           const authIntent = sessionStorage.getItem('authIntent');
           const intendedRole = sessionStorage.getItem('intendedRole');
 
           if (authIntent === 'signup') {
-            if (metadata.role) {
+            if (role) {
               await logoutUser();
               sessionStorage.removeItem('authIntent');
               sessionStorage.removeItem('intendedRole');
@@ -688,15 +688,20 @@ export default function CandidateDashboard() {
               });
               return;
             } else {
-              await updateUserMetadata({ role: intendedRole });
-              metadata.role = intendedRole;
+              const claimed = await claimAccountRole(intendedRole);
               sessionStorage.removeItem('authIntent');
               sessionStorage.removeItem('intendedRole');
+              if (!claimed.success) {
+                await logoutUser();
+                navigate('/signup', { state: { error: claimed.message } });
+                return;
+              }
+              role = intendedRole;
             }
           }
 
-          if (metadata.role !== 'job_seeker') {
-            if (metadata.role === 'recruiter') navigate('/recruiter-dashboard');
+          if (role !== 'job_seeker') {
+            if (role === 'recruiter') navigate('/recruiter-dashboard');
             else navigate('/login');
             return;
           }
@@ -757,6 +762,22 @@ export default function CandidateDashboard() {
 
     loadUser();
   }, [navigate]);
+
+  // Keep the application status panel current when a recruiter moves an application.
+  const loadApplicationsRef = useRef(loadApplications);
+  loadApplicationsRef.current = loadApplications;
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    let timer = null;
+    const channel = supabase
+      .channel(`candidate-applications-${user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'applications', filter: `candidate_id=eq.${user.id}` }, () => {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => loadApplicationsRef.current(user.id, { force: true }), 400);
+      })
+      .subscribe();
+    return () => { window.clearTimeout(timer); supabase.removeChannel(channel); };
+  }, [user?.id]);
 
   // Fetch optional employer logo URLs without requiring a specific logo column.
   // Employers without logos continue to display company initials.
@@ -870,6 +891,12 @@ export default function CandidateDashboard() {
       .sort(JOB_COMPARATORS[jobSort] || JOB_COMPARATORS.match),
     [filteredJobs, jobSort, jobView],
   );
+  // All jobs can arrive as the whole catalog (searched on this device): show 20 at a time.
+  const JOBS_PER_PAGE = 20;
+  const [visibleJobCount, setVisibleJobCount] = useState(JOBS_PER_PAGE);
+  useEffect(() => { setVisibleJobCount(JOBS_PER_PAGE); }, [jobView, searchTerms, titleQuery, locationQuery, jobFilters, jobSort]);
+  const shownJobs = jobView === 'all' ? sortedJobs.slice(0, visibleJobCount) : sortedJobs;
+  const hasMoreShownJobs = jobView === 'all' && sortedJobs.length > visibleJobCount;
   const highestVisibleMatch = jobView === 'recommended' && filteredJobs.length
     ? Math.max(...filteredJobs.map((job) => matchScoreOf(job) ?? 0))
     : null;
@@ -961,8 +988,6 @@ export default function CandidateDashboard() {
         toggleTheme={() => setIsDarkMode(!isDarkMode)}
         openProfile={() => setProfileModalOpen(true)}
         logout={handleLogout}
-        openApplications={() => { setApplicationsOpen(true); loadApplications(user.id); }}
-        applicationsCount={applications.length}
         onHome={() => {
           setSelectedJobId(null);
           setExternalSelectedJob(null);
@@ -986,8 +1011,12 @@ export default function CandidateDashboard() {
             Good to see you, {user?.name || 'There'}
           </h1>
           <p className={`text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-            {profile ? <>Your profile is <span className="text-[#4fa784] font-semibold">{profileCompletion(profile)}%</span> complete. Finish it to improve your match scores across every listing.</> : 'Loading your profile…'}
+            {!completion ? 'Loading your profile…' : completion.missing.length ? 'Finish your profile to improve your match scores across every listing.' : 'Your profile is complete.'}
           </p>
+          {completion?.missing.length > 0 && (
+            <ProfileCompletionMeter completion={completion} isDarkMode={isDarkMode} className="mt-4 max-w-3xl"
+              onSelect={(section) => { setProfileSection(section); setProfileModalOpen(true); }} />
+          )}
         </div>
 
         <div className={`flex flex-col md:flex-row items-center gap-3 p-2 rounded-2xl border mb-8 shadow-lg transition-colors ${isDarkMode ? 'bg-[#121b27] border-white/5' : 'bg-white border-slate-200'}`}>
@@ -997,7 +1026,9 @@ export default function CandidateDashboard() {
           </div>
           <div className="flex-1 flex items-center px-4 w-full">
             <svg className="w-5 h-5 text-slate-500 mr-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
-            <input type="text" value={locationQuery} onChange={(event) => setLocationQuery(event.target.value)} placeholder="City or region" className={`w-full bg-transparent border-none focus:ring-0 text-sm py-2 outline-none ${isDarkMode ? 'text-white placeholder-slate-500' : 'text-slate-900 placeholder-slate-400'}`} />
+            <PhLocationSelect mode="search" includeRemote value={locationQuery} onChange={setLocationQuery}
+              ariaLabel="Filter jobs by city or province" placeholder="City or province" isDarkMode={isDarkMode} className="w-full"
+              inputClassName={`w-full bg-transparent border-none focus:ring-0 text-sm py-2 outline-none ${isDarkMode ? 'text-white placeholder-slate-500' : 'text-slate-900 placeholder-slate-400'}`} />
           </div>
           <div className="flex items-center gap-3 w-full md:w-auto px-2 md:px-0 mt-2 md:mt-0">
             <button type="button" onClick={() => setFilterModalOpen(true)} aria-label={activeFilterCount ? `Filters, ${activeFilterCount} active` : 'Filters'} className={`relative p-2.5 rounded-xl transition-colors border ${activeFilterCount ? 'border-[#ea6036] text-[#ea6036]' : ''} ${isDarkMode ? `bg-[#1a2636] hover:bg-[#233348] ${activeFilterCount ? '' : 'text-slate-300 border-white/5'}` : `bg-slate-100 hover:bg-slate-200 ${activeFilterCount ? '' : 'text-slate-600 border-slate-200'}`}`}>
@@ -1086,7 +1117,7 @@ export default function CandidateDashboard() {
               </p>
             ) : (
               <div className="space-y-3">
-                {sortedJobs.map((job) => (
+                {shownJobs.map((job) => (
                   <JobListItem key={job.id} job={job} isSelected={job.id === selectedJobId}
                     isApplied={Boolean(applicationForJob(job.id) && !['Withdrawn', 'Rejected'].includes(applicationForJob(job.id).status))}
                     canQuickApply={(() => {
@@ -1106,8 +1137,8 @@ export default function CandidateDashboard() {
                 ))}
               </div>
             )}
-            {jobView === 'all' && hasMoreJobs && !allJobsLoading && !allJobsError &&
-              <button type="button" onClick={loadMoreJobs} disabled={loadingMoreJobs}
+            {jobView === 'all' && (hasMoreShownJobs || hasMoreJobs) && !allJobsLoading && !allJobsError &&
+              <button type="button" onClick={() => (hasMoreShownJobs ? setVisibleJobCount((count) => count + JOBS_PER_PAGE) : loadMoreJobs())} disabled={loadingMoreJobs}
                 className={`mt-4 w-full rounded-xl border px-4 py-3 text-sm font-semibold text-[#ea6036] disabled:opacity-50 ${isDarkMode ? 'border-white/10 hover:bg-white/5' : 'border-slate-200 bg-white hover:bg-orange-50'}`}>
                 {loadingMoreJobs ? 'Loading…' : 'Load more jobs'}
               </button>}
@@ -1116,7 +1147,18 @@ export default function CandidateDashboard() {
             </p>
           </section>
 
-          <aside aria-label="Saved jobs" className="min-w-0">
+          <aside aria-label="Your applications and saved jobs" className="min-w-0">
+            <ApplicationPipelinePanel
+              applications={applications}
+              isLoading={applicationsLoading && !hasLoadedApplications}
+              error={hasLoadedApplications ? '' : applicationsError}
+              hasMore={hasMoreApplications}
+              isDarkMode={isDarkMode}
+              onRetry={() => loadApplications(user.id, { force: true })}
+              onSelect={(application) => setDetailApplicationId(application.id)}
+              onViewAll={() => { setApplicationsOpen(true); loadApplications(user.id); }}
+              onBrowse={() => setJobView('all')}
+            />
             <div className="mb-4 flex min-h-8 items-center justify-between gap-3">
               <h2 className={`text-xl font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Saved jobs</h2>
               <span className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -1226,8 +1268,10 @@ export default function CandidateDashboard() {
         <ProfileModal
           user={user}
           onProfileChanged={() => { reloadRecommendations(); reloadAllJobs(); }}
+          initialSection={profileSection}
           onClose={async () => {
             setProfileModalOpen(false);
+            setProfileSection(null);
             if (!user?.id) return;
             const { data, error } = await supabase.from('candidate_profiles')
               .select('*').eq('id', user.id).maybeSingle();

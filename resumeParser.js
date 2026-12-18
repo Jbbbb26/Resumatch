@@ -1,16 +1,25 @@
-import { randomUUID } from 'node:crypto';
-import { resumeVersionPrefix } from './src/data/activeResume.js';
+import { profileFullName, uploadResumeVersion } from './src/data/activeResume.js';
 // PUT /api/resume: read a candidate's PDF resume with Gemini and fill in
 // their profile. When the resume can't be read, the response says why and what
 // to do next: { success: false, code, message, nextStep, retryable }.
 import { filterResumeSkills } from './src/data/skillFilters.js';
+import { normalizeWorkDate } from './src/data/profileValidation.js';
 import { validateLocation, validatePhone } from './src/data/validation.js';
 import { resumeEmbeddingText } from './embeddingText.js';
 
 export const MAX_RESUME_BYTES = 10 * 1024 * 1024;
-const PARSE_MODEL = 'gemini-3.6-flash';
-const FALLBACK_PARSE_MODEL = 'gemini-3.5-flash-lite';
+// Measured 17 Dec 2026 on a demo resume: gemini-3.5-flash-lite read it in
+// 1.2-1.8 s; gemini-3.6-flash took 55-225 s for the same result (and often did
+// not answer a one-line prompt within 20 s), which broke the 5-second target.
+const PARSE_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_PARSE_MODEL = 'gemini-3.1-flash-lite';
+const PARSE_CONFIG = { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } };
+// One model call may take this long before the other model is tried.
+export const PARSE_ATTEMPT_TIMEOUT_MS = 12_000;
 const EMBEDDING_MODEL = 'gemini-embedding-2';
+// Reading (and retrying) must finish well inside the 60-second requirement;
+// past this the candidate gets a clear error and can try again.
+export const RESUME_AI_DEADLINE_MS = 25_000;
 
 export const RESUME_ERRORS = Object.freeze({
   FILE_MISSING: {
@@ -51,12 +60,17 @@ export const RESUME_ERRORS = Object.freeze({
   READER_BUSY: {
     status: 503, retryable: true,
     message: 'The resume reader is busy right now.',
-    nextStep: 'Your file is saved. Click "Try again" in a minute.',
+    nextStep: 'Click "Try again" in a minute.',
   },
   READER_UNREACHABLE: {
     status: 503, retryable: true,
     message: "We couldn't reach the resume reader.",
-    nextStep: 'Your file is saved. Check your connection and click "Try again".',
+    nextStep: 'Check your connection and click "Try again".',
+  },
+  READER_SLOW: {
+    status: 504, retryable: true,
+    message: 'Reading your resume took too long.',
+    nextStep: 'Click "Try again". If it keeps happening, upload a smaller PDF or click "Fill in my details manually".',
   },
   SAVE_FAILED: {
     status: 500, retryable: true,
@@ -108,14 +122,25 @@ async function withRetries(task, attempts = 3) {
   }
 }
 
-/** Try another PDF-capable model when the primary model is at capacity. */
-export async function generateResumeContent(ai, contents) {
+/** Reject with READER_SLOW if the task is still running after ms. */
+export function withDeadline(task, ms = RESUME_AI_DEADLINE_MS) {
+  let timer;
+  return Promise.race([
+    Promise.resolve().then(task),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new ResumeReadError('READER_SLOW')), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** Try another PDF-capable model when the main one is busy, missing or too slow. */
+export async function generateResumeContent(ai, contents, attemptMs = PARSE_ATTEMPT_TIMEOUT_MS) {
+  const attempt = (model) => withDeadline(() => ai.models.generateContent({ model, contents, config: PARSE_CONFIG }), attemptMs);
   try {
-    return await ai.models.generateContent({ model: PARSE_MODEL, contents });
+    return await attempt(PARSE_MODEL);
   } catch (error) {
-    if (classifyAiError(error) !== 'READER_BUSY' && Number(error?.status) !== 404) throw error;
-    console.warn(`Resume model ${PARSE_MODEL} unavailable (${error?.status || 'unknown status'}); trying ${FALLBACK_PARSE_MODEL}.`);
-    return withRetries(() => ai.models.generateContent({ model: FALLBACK_PARSE_MODEL, contents }), 2);
+    const slow = error instanceof ResumeReadError && error.code === 'READER_SLOW';
+    if (!slow && classifyAiError(error) !== 'READER_BUSY' && Number(error?.status) !== 404) throw error;
+    console.warn(`Resume model ${PARSE_MODEL} ${slow ? 'too slow' : `unavailable (${error?.status || 'unknown status'})`}; trying ${FALLBACK_PARSE_MODEL}.`);
+    return withRetries(() => attempt(FALLBACK_PARSE_MODEL), 2);
   }
 }
 
@@ -191,8 +216,8 @@ function normalizeExperience(value) {
     return [{
       title,
       company: resumeText(entry.company),
-      startDate: resumeText(entry.startDate),
-      endDate: resumeText(entry.endDate),
+      startDate: normalizeWorkDate(resumeText(entry.startDate)),
+      endDate: normalizeWorkDate(resumeText(entry.endDate)),
       responsibilities: (Array.isArray(entry.responsibilities) ? entry.responsibilities : [])
         .map(resumeText).filter(Boolean),
     }];
@@ -234,7 +259,7 @@ export function interpretReply(text) {
   return data;
 }
 
-export function createParseResumeHandler({ supabase, ai }) {
+export function createParseResumeHandler({ supabase, ai, deadlineMs = RESUME_AI_DEADLINE_MS }) {
   const fail = (res, code, cause) => {
     const info = RESUME_ERRORS[code] || RESUME_ERRORS.UNKNOWN;
     console.error(`Resume read failed [${code}]:`, cause?.message || cause || '');
@@ -249,38 +274,58 @@ export function createParseResumeHandler({ supabase, ai }) {
       return res.status(405).json({ success: false, message: 'Use the resume upload endpoint.' });
     }
     const userId = req.user.id;
-    const fileName = resumeVersionPrefix(userId) + randomUUID() + '.pdf';
     let originalFileName;
     try { originalFileName = decodeURIComponent(req.headers['x-resume-filename'] || ''); }
     catch { return fail(res, 'NOT_PDF'); }
     if (!/\.pdf$/i.test(originalFileName) || !Buffer.isBuffer(req.body)) return fail(res, 'NOT_PDF');
-    console.log(`Processing file: ${fileName} for user: ${userId}`);
+    console.log(`Processing resume for user: ${userId}`);
 
     const buffer = req.body;
+    const bucket = supabase.storage.from('resumes');
 
-    let structuredData;
-    let vectorArray;
     try {
       const { encrypted } = inspectPdf(buffer);
       if (encrypted) throw new ResumeReadError('PASSWORD_PROTECTED');
-      const response = await generateResumeContent(ai,
-        [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
-      structuredData = interpretReply(response?.text);
-
-      const textToEmbed = resumeEmbeddingText(structuredData);
-      const embeddingResult = await withRetries(() => ai.models.embedContent({ model: EMBEDDING_MODEL, contents: textToEmbed }));
-      vectorArray = embeddingResult?.embeddings?.[0]?.values;
-      if (!Array.isArray(vectorArray)) throw new Error('Embedding service returned no vector.');
     } catch (error) {
       return fail(res, classifyAiError(error), error);
     }
 
-    try {
-      // Keep the candidate's personal/social links; they don't come from the resume.
+    // Reading the profile and storing the file don't depend on Gemini's answer, so they run
+    // while Gemini reads the PDF instead of after it. Settles to { ok, existing, fileName } or { ok: false, error }.
+    const storing = (async () => {
       const { data: existing, error: existingError } = await supabase.from('candidate_profiles')
-        .select('resume_data, phone, location').eq('id', userId).maybeSingle();
+        .select('resume_data, phone, location, firstName, lastName').eq('id', userId).maybeSingle();
       if (existingError) throw existingError;
       if (!existing) throw new Error('Candidate profile is unavailable.');
+      const { path: fileName, error: uploadError } = await uploadResumeVersion(bucket, userId, profileFullName(existing), buffer);
+      if (uploadError) throw uploadError;
+      return { ok: true, existing, fileName };
+    })().catch((error) => ({ ok: false, error }));
+
+    let structuredData;
+    let vectorArray;
+    try {
+      ({ structuredData, vectorArray } = await withDeadline(async () => {
+        const response = await generateResumeContent(ai,
+          [{ inlineData: { data: buffer.toString('base64'), mimeType: 'application/pdf' } }, PROMPT]);
+        const data = interpretReply(response?.text);
+        const embeddingResult = await withRetries(() => ai.models.embedContent({ model: EMBEDDING_MODEL, contents: resumeEmbeddingText(data) }));
+        const vector = embeddingResult?.embeddings?.[0]?.values;
+        if (!Array.isArray(vector)) throw new Error('Embedding service returned no vector.');
+        return { structuredData: data, vectorArray: vector };
+      }, deadlineMs));
+    } catch (error) {
+      // The resume could not be read: don't keep the file that was stored alongside.
+      const stored = await storing;
+      if (stored.ok) await bucket.remove([stored.fileName]).catch(() => {});
+      return fail(res, classifyAiError(error), error);
+    }
+
+    const stored = await storing;
+    if (!stored.ok) return fail(res, 'SAVE_FAILED', stored.error);
+    const { existing, fileName } = stored;
+    try {
+      // Keep the candidate's personal/social links; they don't come from the resume.
       const links = existing?.resume_data?.links;
       const displayName = originalFileName.split(/[\\/]/).pop().trim().slice(0, 255);
       const { phone: extractedPhone, location: extractedLocation, ...resumeFields } = structuredData;
@@ -291,10 +336,6 @@ export function createParseResumeHandler({ supabase, ai }) {
         ...(links && { links }),
         ...(displayName && { originalFileName: displayName }),
       };
-
-      const { error: uploadError } = await supabase.storage.from('resumes')
-        .upload(fileName, buffer, { contentType: 'application/pdf', upsert: false });
-      if (uploadError) throw uploadError;
 
       const update = supabase.from('candidate_profiles').update({
         resume_data: resumeData,
@@ -310,7 +351,7 @@ export function createParseResumeHandler({ supabase, ai }) {
       const { data: saved, error: updateError } = await update.select('id').maybeSingle();
       if (updateError || !saved) {
         // If the server confirmed failure, the file was never made active.
-        if (!updateError || updateError.code) await supabase.storage.from('resumes').remove([fileName]);
+        if (!updateError || updateError.code) await bucket.remove([fileName]);
         throw updateError || new Error('Candidate profile is unavailable.');
       }
       console.log('Resume parsed and vectorized.');

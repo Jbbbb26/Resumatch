@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../../../supabaseClient.js';
-import { getCurrentUser, logoutUser } from '../../data/services/authService';
+import { accountRole, getCurrentUser, logoutUser } from '../../data/services/authService';
 import { useJob } from '../../hooks/useJobs';
 import { useJobAttachments } from '../../hooks/useJobAttachments';
 import { useApplyToJob } from '../../hooks/useApplyToJob';
@@ -70,7 +70,7 @@ export default function JobDetailsPage() {
           if (!cancelled) setViewer('guest');
           return;
         }
-        const role = response.data.user_metadata?.role;
+        const role = accountRole(response.data);
         if (role !== 'job_seeker') {
           if (cancelled) return;
           if (role === 'recruiter') {

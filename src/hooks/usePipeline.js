@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
-import { PIPELINE_STAGES, STATUS_BY_STAGE, normalizePipelineStage, stageTransitionError } from '../data/pipelineStages';
+import { PIPELINE_STAGES, STATUS_BY_STAGE, normalizePipelineStage, stageTransitionError, withPrivateDetails } from '../data/pipelineStages';
 import { isRejectionReason } from '../data/rejectionReasons';
+import { fetchAll } from '../data/services/fetchAll';
 
 const APPLICATION_SELECT = `
   *,
+  application_private(notes, rejection_reason),
   job_postings!inner(id, title, recruiter_id, is_archived, hiring_status),
   candidate_profiles(id, firstName, lastName, email, phone, resumeFileUrl)
 `;
@@ -23,33 +25,35 @@ export function usePipeline(recruiterId, { showArchived = false } = {}) {
   const [announcement, setAnnouncement] = useState('');
   const requestId = useRef(0);
 
-  const refetch = useCallback(async () => {
+  const refetch = useCallback(async ({ silent = false } = {}) => {
     if (!recruiterId) return;
     const currentRequest = ++requestId.current;
-    setLoading(true);
-    setError('');
+    // Live updates refresh the board in place instead of replacing it with the loading view.
+    if (!silent) { setLoading(true); setError(''); }
     try {
-      const [jobResult, applicationResult] = await Promise.all([
-        supabase.from('job_postings')
+      // Read every page: Supabase returns at most 1,000 rows per request, and a recruiter
+      // can have more applications than that across their listings.
+      const [jobRows, applicationRows] = await Promise.all([
+        fetchAll(() => supabase.from('job_postings')
           .select('id, title, is_archived, hiring_status')
           .eq('recruiter_id', recruiterId)
-          .order('created_at', { ascending: false }),
-        supabase.from('applications')
+          .order('created_at', { ascending: false })
+          .order('id')),
+        fetchAll(() => supabase.from('applications')
           .select(APPLICATION_SELECT)
           .eq('job_postings.recruiter_id', recruiterId)
-          .order('applied_at', { ascending: false }),
+          .order('applied_at', { ascending: false })
+          .order('id')),
       ]);
       if (currentRequest !== requestId.current) return;
-      if (jobResult.error) throw jobResult.error;
-      if (applicationResult.error) throw applicationResult.error;
 
-      const availableJobs = (jobResult.data || []).filter((job) => filters.showArchived || !job.is_archived);
+      const availableJobs = jobRows.filter((job) => filters.showArchived || !job.is_archived);
       const availableIds = new Set(availableJobs.map((job) => job.id));
       setJobs(availableJobs);
-      setApplications((applicationResult.data || [])
+      setApplications(applicationRows
         // Withdrawn applications leave the active pipeline.
         .filter((application) => availableIds.has(application.job_id) && application.status !== 'Withdrawn')
-        .map((application) => ({ ...application, stage: normalizePipelineStage(application) })));
+        .map((application) => ({ ...withPrivateDetails(application), stage: normalizePipelineStage(application) })));
     } catch (loadError) {
       console.error('Pipeline load error:', loadError);
       if (currentRequest === requestId.current) setError(loadError.message || 'Unable to load the hiring pipeline.');
@@ -66,7 +70,7 @@ export function usePipeline(recruiterId, { showArchived = false } = {}) {
     if (!recruiterId) return undefined;
     const channel = supabase
       .channel(`recruiter-pipeline-${recruiterId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, () => refetch())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'applications' }, () => refetch({ silent: true }))
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
           setError('');
@@ -99,9 +103,11 @@ export function usePipeline(recruiterId, { showArchived = false } = {}) {
     const changes = {
       stage,
       status: STATUS_BY_STAGE[stage],
-      rejection_reason: stage === 'rejected' ? reason.trim() || null : current.rejection_reason,
     };
-    if (stage === 'rejected') changes.candidate_feedback = (extra.feedback || '').trim() || null;
+    if (stage === 'rejected') {
+      changes.rejection_reason = reason.trim();
+      changes.candidate_feedback = (extra.feedback || '').trim() || null;
+    }
     if (stage === 'interview') {
       for (const key of ['interview_at', 'interview_mode', 'interview_location', 'interview_notes']) {
         if (key in extra) changes[key] = extra[key];
@@ -151,7 +157,7 @@ export function usePipeline(recruiterId, { showArchived = false } = {}) {
     if (!previous) return false;
     setApplications((items) => items.map((item) => item.id === id ? { ...item, notes } : item));
     const { data: saved, error: updateError } = await supabase.from('applications')
-      .update({ notes }).eq('id', id).select('id').maybeSingle();
+      .update({ notes: notes ?? '' }).eq('id', id).select('id').maybeSingle();
     if (updateError || !saved) {
       setApplications((items) => items.map((item) => item.id === id ? previous : item));
       setError(updateError?.message || 'Unable to save candidate notes. Refresh the pipeline and try again.');

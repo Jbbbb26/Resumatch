@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getCurrentUser, logoutUser } from '../../data/services/authService';
+import { accountRole, getCurrentUser, logoutUser } from '../../data/services/authService';
 import { apiFetch } from '../../data/services/apiClient';
 import { candidateDisplay } from '../../data/services/candidateDisplay';
 import { supabase } from '../../../supabaseClient.js';
@@ -20,6 +20,10 @@ import { MatchAnalysis } from '../components/MatchAnalysis';
 import { EXPERIENCE_LEVELS, JOB_CATEGORIES } from '../../data/jobOptions';
 import { validateJobFields } from '../../data/validation';
 import { getApplicationMatchSnapshot } from '../../data/applicationMatchSnapshot';
+import { JobImportModal } from '../components/JobImportModal';
+import { PhLocationSelect } from '../components/PhLocationSelect';
+import { PipelineActivity, PipelineTracking } from '../components/PipelineTracking';
+import { usePipelineTracking } from '../../hooks/usePipelineTracking';
 
 // The map library is only downloaded when a recruiter opens Applicant Locations.
 const LocationAnalyticsPage = lazy(() => import('./LocationAnalyticsPage'));
@@ -97,7 +101,12 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
     setFieldErrors((current) => ({ ...current, [field]: '' }));
   };
   const inputBg = isDarkMode ? 'bg-[#0a121c] border-white/10 text-white focus:border-[#ea6036]' : 'bg-white border-slate-300 text-slate-900 focus:border-[#ea6036] focus:ring-1 focus:ring-[#ea6036]';
+  const inputError = isDarkMode ? 'bg-[#0a121c] border-red-500 ring-1 ring-red-500 text-white' : 'bg-red-50/40 border-red-500 ring-1 ring-red-500 text-slate-900';
+  // Field styling: red border once a submit found the field empty or invalid.
+  const fieldClass = (field) => (fieldErrors[field] ? inputError : inputBg);
   const labelColor = isDarkMode ? 'text-slate-400' : 'text-slate-600';
+  const requiredMark = <span className="font-normal normal-case tracking-normal text-red-500"> (required)</span>;
+  const locationRequired = form.work_type !== 'Remote';
   const requestClose = () => {
     if (isSubmitting || submitPending.current) return;
     onClose();
@@ -115,7 +124,15 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
     if (submitPending.current) return;
     const errors = validateJobFields(jobWithSkillTags(form));
     setFieldErrors(errors);
-    if (Object.values(errors).some(Boolean)) return;
+    if (Object.values(errors).some(Boolean)) {
+      // Bring the first highlighted field into view.
+      requestAnimationFrame(() => {
+        const first = event.target.querySelector('[aria-invalid="true"]');
+        first?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (first?.matches('input, select')) first.focus({ preventScroll: true });
+      });
+      return;
+    }
     if (attachmentState.isLoading || attachmentState.validationErrors.length) return;
     submitPending.current = true;
     try {
@@ -138,7 +155,7 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
       <button type="button" aria-label="Close job form" className={`fixed inset-0 backdrop-blur-sm transition-opacity ${isDarkMode ? 'bg-[#04080e]/80' : 'bg-slate-900/30'}`} onClick={requestClose} />
-      <form onSubmit={handleSubmit} className={`relative z-10 flex max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl shadow-2xl transition-colors ${isDarkMode ? 'border border-[#1b2b3b] bg-[#0d1622]' : 'border border-slate-200 bg-white'}`}>
+      <form onSubmit={handleSubmit} noValidate className={`relative z-10 flex max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl shadow-2xl transition-colors ${isDarkMode ? 'border border-[#1b2b3b] bg-[#0d1622]' : 'border border-slate-200 bg-white'}`}>
         <header className={`flex shrink-0 items-start justify-between gap-4 border-b p-6 sm:px-8 ${isDarkMode ? 'border-white/5' : 'border-slate-200'}`}>
           <div className="min-w-0">
             <h2 className={`text-2xl font-serif font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{isEdit ? 'Edit job listing' : 'Post a new job listing'}</h2>
@@ -149,26 +166,35 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
         <div className="min-h-0 flex-1 overflow-y-auto p-6 sm:px-8">
           <div className="grid gap-5 md:grid-cols-2">
             <label className="flex flex-col gap-1.5 md:col-span-2">
-              <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Job title *</span>
-              <input required maxLength={150} value={form.title} onChange={(e) => updateField('title', e.target.value)} placeholder="e.g. Senior Product Designer" className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
-              {fieldErrors.title && <span className="text-xs text-red-500">{fieldErrors.title}</span>}
+              <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Job title{requiredMark}</span>
+              <input required aria-required="true" aria-invalid={Boolean(fieldErrors.title)} maxLength={150} value={form.title} onChange={(e) => updateField('title', e.target.value)} placeholder="e.g. Senior Product Designer" className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${fieldClass('title')}`} />
+              {fieldErrors.title && <span role="alert" className="text-xs text-red-500">{fieldErrors.title}</span>}
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Location</span>
-              <input maxLength={180} value={form.location || ''} onChange={(e) => updateField('location', e.target.value)} placeholder="City or region" className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
-              {fieldErrors.location && <span className="text-xs text-red-500">{fieldErrors.location}</span>}
+              <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>
+                Location
+                {locationRequired
+                  ? <span className="font-normal normal-case tracking-normal text-red-500"> (required for {form.work_type})</span>
+                  : <span className="font-normal normal-case tracking-normal"> (optional for Remote)</span>}
+              </span>
+              <PhLocationSelect value={form.location || ''} onChange={(value) => updateField('location', value)}
+                ariaLabel="Job location" placeholder="Select a city or province" isDarkMode={isDarkMode} invalid={Boolean(fieldErrors.location)}
+                inputClassName={`w-full rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${fieldClass('location')}`} />
+              {fieldErrors.location && <span role="alert" className="text-xs text-red-500">{fieldErrors.location}</span>}
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Work type</span>
-              <select value={form.work_type} onChange={(e) => updateField('work_type', e.target.value)} className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`}>
+              <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Work type{requiredMark}</span>
+              <select aria-required="true" aria-invalid={Boolean(fieldErrors.work_type)} value={form.work_type} onChange={(e) => { updateField('work_type', e.target.value); setFieldErrors((current) => ({ ...current, location: '' })); }} className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${fieldClass('work_type')}`}>
                 <option>Remote</option><option>Hybrid</option><option>On-site</option>
               </select>
+              {fieldErrors.work_type && <span role="alert" className="text-xs text-red-500">{fieldErrors.work_type}</span>}
             </label>
             <label className="flex flex-col gap-1.5">
-              <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Employment type</span>
-              <select value={form.employment_type} onChange={(e) => updateField('employment_type', e.target.value)} className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`}>
+              <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Employment type{requiredMark}</span>
+              <select aria-required="true" aria-invalid={Boolean(fieldErrors.employment_type)} value={form.employment_type} onChange={(e) => updateField('employment_type', e.target.value)} className={`rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${fieldClass('employment_type')}`}>
                 <option>Full-time</option><option>Part-time</option><option>Contract</option>
               </select>
+              {fieldErrors.employment_type && <span role="alert" className="text-xs text-red-500">{fieldErrors.employment_type}</span>}
             </label>
             <label className="flex flex-col gap-1.5">
               <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>Experience level <span className="font-normal normal-case tracking-normal">(optional)</span></span>
@@ -187,9 +213,9 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
             <fieldset className="flex flex-col gap-1.5 md:col-span-2">
               <legend className={`mb-1.5 text-xs font-bold uppercase tracking-wider ${labelColor}`}>Monthly salary (₱) <span className="font-normal normal-case tracking-normal">(optional)</span></legend>
               <div className="flex items-center gap-3">
-                <input type="number" inputMode="numeric" min="0" step="1" aria-label="Minimum monthly salary" value={form.salary_min ?? ''} onChange={(e) => updateField('salary_min', e.target.value)} placeholder="Min, e.g. 25000" className={`w-full rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
+                <input type="number" inputMode="numeric" min="0" step="1" aria-label="Minimum monthly salary" aria-invalid={Boolean(fieldErrors.salary_min)} value={form.salary_min ?? ''} onChange={(e) => updateField('salary_min', e.target.value)} placeholder="Min, e.g. 25000" className={`w-full rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${fieldClass('salary_min')}`} />
                 <span className={labelColor}>–</span>
-                <input type="number" inputMode="numeric" min="0" step="1" aria-label="Maximum monthly salary" value={form.salary_max ?? ''} onChange={(e) => updateField('salary_max', e.target.value)} placeholder="Max, e.g. 35000" className={`w-full rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${inputBg}`} />
+                <input type="number" inputMode="numeric" min="0" step="1" aria-label="Maximum monthly salary" aria-invalid={Boolean(fieldErrors.salary_max)} value={form.salary_max ?? ''} onChange={(e) => updateField('salary_max', e.target.value)} placeholder="Max, e.g. 35000" className={`w-full rounded-xl px-4 py-3 text-sm outline-none border transition-colors ${fieldClass('salary_max')}`} />
               </div>
               <span className={`text-xs ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>Leave blank to hide the salary. Fill in one or both.</span>
               {(fieldErrors.salary_min || fieldErrors.salary_max) && <span className="text-xs text-red-500">{fieldErrors.salary_min || fieldErrors.salary_max}</span>}
@@ -202,8 +228,9 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
               placeholder="Describe the role and responsibilities"
               maxLength={JOB_TEXT_LIMITS.description}
               isDarkMode={isDarkMode}
+              required
+              error={fieldErrors.description}
             />
-            {fieldErrors.description && <p className="text-xs text-red-500">{fieldErrors.description}</p>}
             <RichJobEditor
               id="job-requirements"
               label="Requirements"
@@ -212,15 +239,16 @@ function JobFormModal({ mode, form, setForm, jobId, recruiterId, onClose, onSubm
               placeholder="List the minimum qualifications and skills"
               maxLength={JOB_TEXT_LIMITS.requirements}
               isDarkMode={isDarkMode}
+              required
+              error={fieldErrors.requirements}
             />
-            {fieldErrors.requirements && <p className="text-xs text-red-500">{fieldErrors.requirements}</p>}
             {[
               ['required_skills', 'Required skills', 'React, TypeScript, SQL'],
               ['preferred_skills', 'Preferred skills', 'AWS, Docker'],
             ].map(([field, label, placeholder]) => (
               <label key={field} className="flex flex-col gap-1.5 md:col-span-2">
-                <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>{label}</span>
-                <input value={form[field] || ''} onChange={(event) => updateField(field, event.target.value)} placeholder={placeholder} aria-label={label} className={`rounded-xl border px-4 py-3 text-sm outline-none ${inputBg}`} />
+                <span className={`text-xs font-bold uppercase tracking-wider ${labelColor}`}>{label} <span className="font-normal normal-case tracking-normal">(optional)</span></span>
+                <input value={form[field] || ''} onChange={(event) => { updateField(field, event.target.value); setFieldErrors((current) => ({ ...current, skills: '' })); }} placeholder={placeholder} aria-label={label} aria-invalid={Boolean(fieldErrors.skills)} className={`rounded-xl border px-4 py-3 text-sm outline-none ${fieldErrors.skills ? inputError : inputBg}`} />
                 <span className={`text-xs ${labelColor}`}>Separate skills with commas.</span>
                 <span className="flex flex-wrap gap-1.5">{parseSkillInput(form[field]).map((tag) => <span key={tag} className="rounded-full bg-[#ea6036]/15 px-2 py-0.5 text-xs text-[#ea6036]">{tag}</span>)}</span>
               </label>
@@ -538,6 +566,19 @@ async function saveListingWithAttachments({ jobId, draftId, isDraft, form, attac
   return isDraft ? apiFetch('/api/jobs/' + id + '/publish', { method: 'PATCH' }) : saved;
 }
 
+// Bulk import publishes each valid spreadsheet row as an open listing.
+const publishImportedJob = (form) => saveJob({ mode: 'create', form });
+
+function ImportJobsButton({ onClick, isDarkMode }) {
+  return (
+    <button type="button" onClick={onClick}
+      className={`inline-flex items-center gap-2 rounded-xl border px-5 py-2.5 text-sm font-bold transition-colors ${isDarkMode ? 'border-white/15 text-slate-200 hover:bg-white/5' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}>
+      <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 17v-6h13M9 11V5h13M3 5h2m-2 6h2m-2 6h2M9 17h13" /></svg>
+      Import jobs
+    </button>
+  );
+}
+
 const applicantCountFor = (applicants, jobId) => applicants.filter((a) => a.job_id === jobId).length;
 const topMatchFor = (applicants, jobId) => {
   const jobApps = applicants.filter((a) => a.job_id === jobId);
@@ -599,6 +640,7 @@ function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState(null);
   const [pendingJobId, setPendingJobId] = useState(null);
+  const [isImportOpen, setIsImportOpen] = useState(false);
 
   const stats = [
     [jobs.filter((j) => !j.is_archived && (j.hiring_status || 'open') === 'open').length, 'Active listings'],
@@ -606,7 +648,7 @@ function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
     [applicants.filter((a) => a.status === 'Applied' || a.status === 'Pending').length, 'Awaiting review'],
     [applicants.filter((a) => a.status === 'Interview').length, 'Interviews scheduled'],
   ];
-  const recentActivity = [...applicants].sort((a, b) => new Date(b.applied_at) - new Date(a.applied_at)).slice(0, 5);
+  const tracking = usePipelineTracking(userId);
 
   const draftId = useRef(null);
   const openCreate = () => { draftId.current = crypto.randomUUID(); setForm(emptyJobForm); setMessage(null); setPendingJobId(null); setIsFormOpen(true); };
@@ -640,9 +682,12 @@ function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
           <h1 className={`text-3xl sm:text-4xl font-serif mb-2 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Your hiring workspace</h1>
           <p className={`text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Post roles, review ranked applicants and keep your hiring process moving.</p>
         </div>
-        <button onClick={openCreate} className="rounded-xl px-6 py-2.5 text-sm font-bold text-white bg-[#ea6036] hover:bg-[#d8552e] transition-colors shadow-lg">
-          + Post new job
-        </button>
+        <div className="flex flex-wrap gap-3">
+          <ImportJobsButton onClick={() => setIsImportOpen(true)} isDarkMode={isDarkMode} />
+          <button onClick={openCreate} className="rounded-xl px-6 py-2.5 text-sm font-bold text-white bg-[#ea6036] hover:bg-[#d8552e] transition-colors shadow-lg">
+            + Post new job
+          </button>
+        </div>
       </div>
 
       <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -654,26 +699,21 @@ function Home({ userId, isDarkMode, jobs, setJobs, applicants, onNavigate }) {
         ))}
       </div>
 
+      <PipelineTracking summary={tracking.summary} error={tracking.error} onRetry={tracking.refetch}
+        onOpenPipeline={() => onNavigate('pipeline')} isDarkMode={isDarkMode} />
+
       <div className="grid gap-6 xl:grid-cols-[1.6fr_1fr]">
         <JobListingsPreview jobs={jobs} applicants={applicants} onManage={() => onNavigate('jobs')} isDarkMode={isDarkMode} />
 
-        <div className={`self-start rounded-2xl p-6 border transition-colors ${isDarkMode ? 'bg-[#121b27] border-white/5' : 'bg-white border-slate-200 shadow-sm'}`}>
-          <h2 className={`mb-4 text-lg font-serif ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Recent activity</h2>
-          {recentActivity.length === 0 ? (
-            <p className={`text-sm py-4 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>No candidate activity yet.</p>
-          ) : (
-            recentActivity.map((app) => (
-              <div key={app.id} className={`border-b py-3.5 text-sm font-medium last:border-0 ${isDarkMode ? 'border-white/5 text-slate-300' : 'border-slate-100 text-slate-700'}`}>
-                {candidateDisplay(app).name} applied for {app.job_postings?.title || 'a role'}
-                <div className={`mt-1 text-[11px] ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>{new Date(app.applied_at).toLocaleDateString()}</div>
-              </div>
-            ))
-          )}
-        </div>
+        <PipelineActivity summary={tracking.summary} isDarkMode={isDarkMode} />
       </div>
 
       {isFormOpen && (
         <JobFormModal isDraft mode="create" form={form} setForm={setForm} jobId={pendingJobId} recruiterId={userId} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
+      )}
+      {isImportOpen && (
+        <JobImportModal isDarkMode={isDarkMode} onPublish={publishImportedJob} onClose={() => setIsImportOpen(false)}
+          onDone={(published) => setJobs((current) => [...published, ...current.filter((job) => !published.some((item) => item.id === job.id))])} />
       )}
     </section>
   );
@@ -690,6 +730,7 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
   const [reviewJob, setReviewJob] = useState(null);
   const [jobToArchive, setJobToArchive] = useState(null);
   const [isArchiving, setIsArchiving] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const {
     jobs: visibleJobs,
     statusFilter,
@@ -766,10 +807,13 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
 
   return (
     <section>
-      <div className="mb-8">
-        <div className={`mb-1 text-sm font-semibold ${isDarkMode ? 'text-[#4fa784]' : 'text-emerald-600'}`}>Job Listings</div>
-        <h1 className={`text-3xl sm:text-4xl font-serif mb-2 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Manage your listings</h1>
-        <p className={`text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Review applicants, manage hiring status, and archive listings you no longer need.</p>
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <div className={`mb-1 text-sm font-semibold ${isDarkMode ? 'text-[#4fa784]' : 'text-emerald-600'}`}>Job Listings</div>
+          <h1 className={`text-3xl sm:text-4xl font-serif mb-2 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Manage your listings</h1>
+          <p className={`text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Review applicants, manage hiring status, and archive listings you no longer need.</p>
+        </div>
+        <ImportJobsButton onClick={() => setIsImportOpen(true)} isDarkMode={isDarkMode} />
       </div>
 
       {message && !editingJob && <p className="mb-5 text-sm font-medium text-red-500">{message.text}</p>}
@@ -833,6 +877,13 @@ function JobsPage({ user, isDarkMode, setJobs, applicants, setApplicants }) {
         )}
       </div>
 
+      {isImportOpen && (
+        <JobImportModal isDarkMode={isDarkMode} onPublish={publishImportedJob} onClose={() => setIsImportOpen(false)}
+          onDone={async (published) => {
+            setJobs((current) => [...published, ...current.filter((job) => !published.some((item) => item.id === job.id))]);
+            if (published.length) await reload();
+          }} />
+      )}
       {(editingJob || cloningJob) && (
         <JobFormModal isDraft={!editingJob || editingJob.publication_pending} mode={editingJob ? 'edit' : 'create'} form={form} setForm={setForm} jobId={editingJob?.id || pendingCloneId} recruiterId={user.id} onClose={closeForm} onSubmit={handleSubmit} isSubmitting={isSubmitting} message={message} isDarkMode={isDarkMode} />
       )}
@@ -868,7 +919,7 @@ export default function RecruiterDashboard() {
   useEffect(() => {
     getCurrentUser().then((response) => {
       if (!response.success || !response.data) { navigate('/login'); return; }
-      if (response.data.user_metadata?.role !== 'recruiter') { navigate('/candidate-dashboard'); return; }
+      if (accountRole(response.data) !== 'recruiter') { navigate('/candidate-dashboard'); return; }
       const metadata = response.data.user_metadata || {};
       const cleanName = (metadata.full_name || response.data.email?.split('@')[0] || 'Recruiter').trim();
       const nameParts = cleanName.split(/\s+/);

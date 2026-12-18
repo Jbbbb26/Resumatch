@@ -2,13 +2,15 @@ import { useState , useEffect} from 'react';
 import { Link, useNavigate , useLocation} from 'react-router-dom'; 
 import { registerUser, loginWithGoogle } from '../../data/services/authService';
 import AppIcon from '../../../assets/Icon.png';
-import { validateEmail, validateName, validatePassword, validateRequiredText } from '../../data/validation';
+import { freeRecruiterEmailAllowed, validateAccountEmail, validateName, validatePassword, validateRequiredText } from '../../data/validation';
 
 export default function Signup() {
   const navigate = useNavigate(); 
 const location = useLocation(); 
   const [activeRole, setActiveRole] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -45,10 +47,11 @@ useEffect(() => {
     setMessage('');
     const errors = {
       fullName: validateName(fullName),
-      email: validateEmail(email),
+      email: validateAccountEmail(email, activeRole),
       companyName: activeRole === 'recruiter' ? validateRequiredText(companyName, 'Company name', 120) : '',
       password: validatePassword(password),
       confirmPassword: password === confirmPassword ? '' : 'Passwords do not match.',
+      terms: acceptedTerms ? '' : 'You must agree to the Terms of Service and Privacy Policy to create an account.',
     };
     setFieldErrors(errors);
     if (Object.values(errors).some(Boolean)) return;
@@ -180,13 +183,14 @@ useEffect(() => {
               </label>
               <input 
                 type="email" 
-                placeholder="name@example.com"
+                placeholder={activeRole === 'recruiter' ? 'name@yourcompany.com' : 'name@example.com'}
                 value={email}
                 onChange={(e) => { setEmail(e.target.value); setFieldErrors((current) => ({ ...current, email: '' })); }}
                 maxLength={254}
                 required
                 className="w-full border border-slate-200 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400"
               />
+              {activeRole === 'recruiter' && !fieldErrors.email && !freeRecruiterEmailAllowed() && <p className="text-xs text-slate-500">Use your company email. Gmail, Yahoo, Outlook and other free email services are not accepted for recruiter accounts.</p>}
               {fieldErrors.email && <p role="alert" className="text-xs text-red-600">{fieldErrors.email}</p>}
             </div>
 
@@ -248,21 +252,47 @@ useEffect(() => {
 
             <div className="space-y-1.5">
               <label className="text-sm font-semibold text-slate-800" htmlFor="signup-confirm-password">Confirm password</label>
-              <input id="signup-confirm-password" type={showPassword ? 'text' : 'password'} value={confirmPassword}
-                onChange={(event) => { setConfirmPassword(event.target.value); setFieldErrors((current) => ({ ...current, confirmPassword: '' })); }} required autoComplete="new-password"
-                className="password-input w-full rounded-lg border border-slate-200 px-4 py-3 text-sm focus:border-indigo-500 focus:outline-none" />
+              <div className="relative">
+                <input id="signup-confirm-password" type={showConfirmPassword ? 'text' : 'password'} value={confirmPassword}
+                  placeholder="Re-enter your password"
+                  onChange={(event) => { setConfirmPassword(event.target.value); setFieldErrors((current) => ({ ...current, confirmPassword: '' })); }} required autoComplete="new-password" maxLength={72}
+                  className="password-input w-full border border-slate-200 rounded-lg px-4 py-3 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 placeholder:text-slate-400" />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword((value) => !value)}
+                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  aria-pressed={showConfirmPassword}
+                  className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors"
+                >
+                  {showConfirmPassword ? (
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" /></svg>
+                  ) : (
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
+                  )}
+                </button>
+              </div>
               {fieldErrors.confirmPassword && <p role="alert" className="text-xs text-red-600">{fieldErrors.confirmPassword}</p>}
             </div>
 
-            <div className="flex items-start gap-3 pt-2">
-              <input type="checkbox" required className="mt-1 w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
-              <p className="text-sm text-slate-600">
-                I agree to ResuMatch's <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-indigo-600 font-medium hover:underline">Terms of Service</Link> and acknowledge the <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-indigo-600 font-medium hover:underline">Privacy Policy</Link>.
-              </p>
+            <div className="space-y-1.5 pt-2">
+              <div className="flex items-start gap-3">
+                <input
+                  id="signup-accept-terms"
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(event) => { setAcceptedTerms(event.target.checked); setFieldErrors((current) => ({ ...current, terms: '' })); }}
+                  aria-invalid={Boolean(fieldErrors.terms)}
+                  className="mt-1 w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <label htmlFor="signup-accept-terms" className="text-sm text-slate-600">
+                  I agree to ResuMatch's <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-indigo-600 font-medium hover:underline">Terms of Service</Link> and acknowledge the <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-indigo-600 font-medium hover:underline">Privacy Policy</Link>.
+                </label>
+              </div>
+              {fieldErrors.terms && <p role="alert" className="text-xs text-red-600">{fieldErrors.terms}</p>}
             </div>
 
-            <button 
-              type="submit" 
+            <button
+              type="submit"
               disabled={loading}
                             className="w-full bg-[#4F46E5] hover:bg-indigo-700 disabled:bg-indigo-400 text-white rounded-lg py-3.5 text-sm font-semibold transition-colors shadow-sm mt-4 flex items-center justify-center gap-2"
             >

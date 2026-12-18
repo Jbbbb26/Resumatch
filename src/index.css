@@ -69,7 +69,19 @@ html.dark body {
   white-space: inherit !important;
   overflow-wrap: anywhere;
 }
-.job-rich-text.ql-editor h1, .job-rich-text.ql-editor h2, .job-rich-text.ql-editor h3 { font-weight: 700; }
+.job-rich-text.ql-editor h1, .job-rich-text.ql-editor h2, .job-rich-text.ql-editor h3 { font-weight: 700; line-height: 1.3; margin: 0.6em 0 0.3em; }
+.job-rich-text.ql-editor h1 { font-size: 1.5em; }
+.job-rich-text.ql-editor h2 { font-size: 1.3em; }
+.job-rich-text.ql-editor h3 { font-size: 1.15em; }
+.job-rich-text.ql-editor > :first-child { margin-top: 0; }
+/* The page's base styles remove list markers. Saved lists come either as <ul>/<ol>
+   or as Quill's <ol><li data-list="bullet"> with a .ql-ui marker span. */
+.job-rich-text.ql-editor ul, .job-rich-text.ql-editor ol { margin: 0.3em 0; padding-left: 1.5em; }
+.job-rich-text.ql-editor ul > li { list-style-type: disc; padding-left: 0.25em; }
+.job-rich-text.ql-editor ol > li { list-style-type: decimal; padding-left: 0.25em; }
+.job-rich-text.ql-editor ol > li[data-list="bullet"] { list-style-type: disc; counter-increment: list-item 0; }
+.job-rich-text.ql-editor li > .ql-ui { display: none; }
+.job-rich-text.ql-editor blockquote { border-left: 3px solid #cbd5e1; margin: 0.4em 0; padding-left: 0.75em; }
 .job-rich-text.ql-editor a { color: #ea6036; text-decoration: underline; }
 /* Edge adds its own reveal control to password inputs. */
 .password-input::-ms-reveal,
