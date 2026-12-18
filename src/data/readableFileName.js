@@ -1,12 +1,23 @@
-// Readable storage file names, e.g. Juan-Dela-Cruz_Resume_2026-12-13.pdf.
-// Callers keep the owner's id as the folder: storage access rules read it.
-// Only the file itself carries a name, so the dashboard and downloads are readable.
+// Readable storage paths, e.g. Juan-Dela-Cruz_<user id>/Juan-Dela-Cruz_Resume_2026-12-13.pdf.
+// Folders start with the person's or company's name, so a file can be found by name in the
+// dashboard, and end with the owner's id: storage access rules read only that id.
 
 /** "José Peña" → "Jose-Pena"; empty or unusable → fallback. */
 export function safeNamePart(value, fallback = 'File') {
   return String(value || '').normalize('NFKD').replace(/[̀-ͯ]/g, '')
     .split(/[^A-Za-z0-9]+/).filter(Boolean).join('-').slice(0, 60).replace(/-+$/, '') || fallback;
 }
+
+const OWNER_ID = /_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/** "Juan Dela Cruz" + id → "Juan-Dela-Cruz_<id>". */
+export const ownerFolder = (name, id, fallback = 'File') => `${safeNamePart(name, fallback)}_${id}`;
+
+/** The id a folder belongs to: "<Name>_<id>", or a bare "<id>" for older files. */
+export const folderOwnerId = (segment) => {
+  const value = String(segment || '');
+  return (value.match(OWNER_ID)?.[1] || value).toLowerCase();
+};
 
 /** "<Name>_<Label>_<YYYY-MM-DD>" with the date in Philippine time. */
 export function readableFileStem(name, label, now = new Date(), fallback = 'File') {
