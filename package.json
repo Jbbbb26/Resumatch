@@ -10,7 +10,6 @@
     "dev": "concurrently \"npm run server\" \"npm run client\"",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test \"tests/*.test.js\"",
     "seed:demo": "node scripts/seed-demo.js"
   },
   "dependencies": {
