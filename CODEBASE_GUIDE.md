@@ -94,7 +94,6 @@ This guide describes the files present on 5 December 2026. It covers all 255 Git
 | `src/data/services/attachmentService.js` | Job attachment storage, listing, and download helpers. |
 | `src/data/services/authService.js` | Sign-up, OTP verification, sign-in, sign-out, and recovery operations. |
 | `src/data/services/candidateDisplay.js` | Candidate name/display formatting for recruiter views. |
-| `src/data/services/candidateServices.js` | Older standalone PDF parsing handler; not imported by the active Express upload route. |
 | `src/data/services/companyMedia.js` | Upload/remove company logo and gallery images. |
 | `src/data/services/companyService.js` | Employer profile and company job queries/updates. |
 | `src/data/services/jobService.js` | Job lists, details, recommendations, edits, and recruiter job calls. |
@@ -279,6 +278,5 @@ The `tests/`, `output/` and `tmp/` folders were removed from the repository on 1
 ## Review notes
 
 1. **Active vs. old scoring must stay distinct.** The production API calls `matchAnalysis.js` (85/15). `src/data/services/matchScoring.js` implements an older 50/25/15/10 scheme. `scripts/recompute-match-scores.js --apply` would write that older result into historical application scores, contrary to the application-snapshot design. Treat it as unsafe for current data.
-2. **Old upload code is still present.** `src/data/services/candidateServices.js` is not wired to the current upload route, uses an older Gemini embedding model/API pattern, and imports `pdf-parse`, which is absent from `package.json`. The active handler is `resumeParser.js`.
-3. **Repository hygiene.** `src/data/datasources/aaa` is empty and `public/vite.svg` is unused starter material. Remove them in a separate cleanup.
-4. **Validation limits remain.** With the test suite removed, changes are checked by the build and on staging. Representative labeled-resume precision and staging throughput targets have not been established; this guide does not treat them as passed.
+2. **Repository hygiene.** `src/data/datasources/aaa` is empty and `public/vite.svg` is unused starter material. Remove them in a separate cleanup.
+3. **Validation limits remain.** With the test suite removed, changes are checked by the build and on staging. Representative labeled-resume precision and staging throughput targets have not been established; this guide does not treat them as passed.
