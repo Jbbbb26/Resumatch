@@ -1,8 +1,8 @@
 import { supabase } from '../../../supabaseClient.js';
 import { validateImage } from './companyMedia.js';
-import { uploadWithReadableName } from '../readableFileName.js';
+import { ownerFolder, uploadWithReadableName } from '../readableFileName.js';
 
-// Applicant photos: private "profile-photos" bucket, under <user id>/...
+// Applicant photos: private "profile-photos" bucket, under <Name>_<user id>/...
 const BUCKET = 'profile-photos';
 const MAX_BYTES = 2 * 1024 * 1024;
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
@@ -26,9 +26,9 @@ export async function uploadProfilePhoto(userId, file, previousPath, fullName = 
   if (file && !EXTENSIONS[file.type]) throw new Error(`"${file.name}" isn't a JPG, PNG or WebP image.`);
   const problem = validateImage(file, MAX_BYTES);
   if (problem) throw new Error(problem);
-  // Named after the person, e.g. <user id>/Juan-Dela-Cruz_Photo_2026-12-13.jpg.
+  // Named after the person, e.g. Juan-Dela-Cruz_<user id>/Juan-Dela-Cruz_Photo_2026-12-13.jpg.
   const { path, error } = await uploadWithReadableName(supabase.storage.from(BUCKET), {
-    folder: userId, name: fullName, label: 'Photo', extension: EXTENSIONS[file.type], fallback: 'Candidate',
+    folder: ownerFolder(fullName, userId, 'Candidate'), name: fullName, label: 'Photo', extension: EXTENSIONS[file.type], fallback: 'Candidate',
   }, file, { contentType: file.type });
   if (error) throw new Error(`Could not upload your photo: ${error.message}`);
   try {

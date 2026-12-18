@@ -1,8 +1,8 @@
 import { supabase } from '../../../supabaseClient.js';
-import { uploadWithReadableName } from '../readableFileName.js';
+import { ownerFolder, uploadWithReadableName } from '../readableFileName.js';
 
 // Company logo + gallery stored in the public "company-media" bucket,
-// under <recruiter id>/... (see the company logo/gallery migration).
+// under <Company-Name>_<recruiter id>/... (see the company logo/gallery migration).
 export const COMPANY_MEDIA_BUCKET = 'company-media';
 export const MAX_GALLERY_PHOTOS = 5;
 export const MAX_LOGO_BYTES = 2 * 1024 * 1024;
@@ -29,10 +29,10 @@ export function galleryFrom(value) {
     .slice(0, MAX_GALLERY_PHOTOS);
 }
 
-// Files are named after the company, e.g. <recruiter id>/gallery/Acme-Corp_Photo_2026-12-13.jpg.
+// Files are named after the company, e.g. Acme-Corp_<recruiter id>/gallery/Acme-Corp_Photo_2026-12-13.jpg.
 async function uploadImage(user, file, folder, label) {
   const { path, error } = await uploadWithReadableName(supabase.storage.from(COMPANY_MEDIA_BUCKET), {
-    folder: `${user.id}${folder}`, name: user.name, label, extension: EXTENSIONS[file.type] || 'img', fallback: 'Company',
+    folder: `${ownerFolder(user.name, user.id, 'Company')}${folder}`, name: user.name, label, extension: EXTENSIONS[file.type] || 'img', fallback: 'Company',
   }, file, { cacheControl: '31536000', contentType: file.type });
   if (error) throw new Error(`Upload failed: ${error.message}`);
   const { data } = supabase.storage.from(COMPANY_MEDIA_BUCKET).getPublicUrl(path);
