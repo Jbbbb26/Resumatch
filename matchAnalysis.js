@@ -499,7 +499,9 @@ const toResult = (row) => ({
   coverage: row.coverage,
   overallSimilarity: row.overall_similarity,
   requirements: row.requirements || [],
-  computedAt: row.computed_at,
+  // The database returns "…+00:00" and a fresh row "…Z" for the same moment.
+  // One format keeps Quick Apply's reviewed analysis equal to the server's copy.
+  computedAt: row.computed_at ? new Date(row.computed_at).toISOString() : row.computed_at,
 });
 
 /**
