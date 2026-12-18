@@ -25,6 +25,7 @@ import { resumeEmbeddingText } from '../embeddingText.js';
 import { configuredGeminiKeys, createGeminiFailover } from '../geminiFailover.js';
 import { buildApplicationSnapshot, getMissingInformation } from '../src/data/applicationSnapshot.js';
 import { resolveActiveResume, uploadResumeVersion } from '../src/data/activeResume.js';
+import { folderOwnerId } from '../src/data/readableFileName.js';
 import { matchSnapshotFromAnalysis } from '../src/data/applicationMatchSnapshot.js';
 import { STATUS_BY_STAGE } from '../src/data/pipelineStages.js';
 import { validatePassword } from '../src/data/validation.js';
@@ -85,6 +86,20 @@ async function removeStorageFolder(admin, bucket, prefix) {
   return removed + files.length;
 }
 
+/** Removes every folder under parent that belongs to one of ids (<Name>_<id> or a bare <id>). */
+async function removeOwnedFolders(admin, bucket, parent, ids) {
+  const owners = new Set(ids.map((id) => String(id).toLowerCase()));
+  const { data, error } = await admin.storage.from(bucket).list(parent, { limit: 1000 });
+  if (error || !data?.length) return 0;
+  let removed = 0;
+  for (const item of data) {
+    if (item.id === null && owners.has(folderOwnerId(item.name))) {
+      removed += await removeStorageFolder(admin, bucket, parent ? `${parent}/${item.name}` : item.name);
+    }
+  }
+  return removed;
+}
+
 const SOFT_DELETED = ['applications', 'job_postings', 'candidate_profiles', 'employers'];
 
 async function resetDemo(admin) {
@@ -133,11 +148,10 @@ async function resetDemo(admin) {
   await del('notification_preferences', 'user_id', ids);
 
   let files = 0;
-  for (const id of ids) {
-    files += await removeStorageFolder(admin, 'resumes', `versions/${id}`);
-    files += await removeStorageFolder(admin, 'company-media', id);
-  }
-  for (const id of jobIds) files += await removeStorageFolder(admin, 'job-attachments', id);
+  files += await removeOwnedFolders(admin, 'resumes', 'versions', ids);
+  files += await removeOwnedFolders(admin, 'profile-photos', '', ids);
+  files += await removeOwnedFolders(admin, 'company-media', '', ids);
+  files += await removeOwnedFolders(admin, 'job-attachments', '', ids);
   for (const user of users) {
     const { error } = await admin.auth.admin.deleteUser(user.id);
     if (error) throw new Error(`Delete account ${user.email}: ${error.message}`);

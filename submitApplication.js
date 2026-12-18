@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { buildApplicationSnapshot, getMissingInformation } from './src/data/applicationSnapshot.js';
-import { profileFullName, resolveActiveResume, resumeVersionPrefix, uploadResumeVersion } from './src/data/activeResume.js';
+import { isOwnResumeVersion, profileFullName, resolveActiveResume, uploadResumeVersion } from './src/data/activeResume.js';
 import { inspectPdf } from './resumeParser.js';
 import { analyzeJobsForCandidate } from './matchAnalysis.js';
 import { matchSnapshotFromAnalysis } from './src/data/applicationMatchSnapshot.js';
@@ -46,9 +46,8 @@ export function createSubmitApplicationHandler({ supabase, ai, analyze = analyze
       }
 
       const bucket = supabase.storage.from('resumes');
-      const prefix = resumeVersionPrefix(candidateId);
       let snapshotPath = file.name;
-      if (!snapshotPath.startsWith(prefix)) {
+      if (!isOwnResumeVersion(snapshotPath, candidateId)) {
         const { data: legacyFile, error: downloadError } = await bucket.download(file.name);
         if (downloadError || !legacyFile) return fail(422, 'Upload a readable PDF resume before applying.');
         const buffer = Buffer.from(await legacyFile.arrayBuffer());

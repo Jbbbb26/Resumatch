@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../supabaseClient.js';
 import { ATTACHMENT_RULES, sanitizeFilename, validateJobAttachment } from '../data/jobAttachments';
+import { ownerFolder } from '../data/readableFileName.js';
 
 const BUCKET = 'job-attachments';
 const SIGNED_URL_SECONDS = 60 * 60;
@@ -120,9 +121,21 @@ export function useJobAttachments(jobId, recruiterId, enabled = true) {
     setError('');
     const pending = uploadFiles.filter((entry) => entry.status !== 'uploaded');
     const failed = [];
+    // Readable folders: <Company>_<recruiter id>/<Job-Title>_<job id>/<file>_<short id>.<ext>.
+    // Storage rules read only the ids at the end of each folder name.
+    const [{ data: employer }, { data: job }] = await Promise.all([
+      supabase.from('employers').select('companyName').eq('id', recruiterId).maybeSingle(),
+      supabase.from('job_postings').select('title').eq('id', targetJobId).maybeSingle(),
+    ]);
+    const folder = `${ownerFolder(employer?.companyName, recruiterId, 'Company')}/${ownerFolder(job?.title, targetJobId, 'Job')}`;
 
     for (const entry of pending) {
-      const filePath = `${recruiterId}/${targetJobId}/${entry.id}-${sanitizeFilename(entry.file.name)}`;
+      const safeName = sanitizeFilename(entry.file.name);
+      const dot = safeName.lastIndexOf('.');
+      const shortId = String(entry.id).replace(/-/g, '').slice(0, 8);
+      const filePath = dot > 0
+        ? `${folder}/${safeName.slice(0, dot)}_${shortId}${safeName.slice(dot)}`
+        : `${folder}/${safeName}_${shortId}`;
       setFiles((current) => current.map((item) => item.id === entry.id
         ? { ...item, status: 'uploading', progress: 0, error: '' }
         : item));
