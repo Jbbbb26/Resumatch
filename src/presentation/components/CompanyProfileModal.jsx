@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../../supabaseClient.js';
 import { ShareButton, companyShareUrl } from './ShareButton';
+import { jobTextOnly } from '../../data/services/jobText';
 import { PhLocationSelect } from './PhLocationSelect';
 import { validateLocation, validateOptionalText, validateRequiredText, validateWebUrl } from '../../data/validation';
 import {
@@ -365,7 +366,7 @@ export const CompanyProfileModal = ({ user, onClose, isDarkMode = true }) => {
                        </div>
                      </div>
                      <p className={`text-xs line-clamp-2 leading-relaxed mb-4 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
-                       {job.description}
+                       {jobTextOnly(job.description)}
                      </p>
                      <div className={`flex items-center justify-between text-[11px] font-medium ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
                        <span>Posted {new Date(job.created_at).toLocaleDateString()}</span>

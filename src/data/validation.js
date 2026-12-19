@@ -24,6 +24,20 @@ export function validateOptionalText(value, label, maxLength = 500) {
   return text(value) ? validateRequiredText(value, label, maxLength) : '';
 }
 
+/**
+ * A name from another service (Google) made to pass validateName: "Dela Cruz, Juan"
+ * becomes "Juan Dela Cruz", and characters a name can't contain are dropped.
+ */
+export function cleanPersonName(value) {
+  let name = text(value).replace(/\s+/g, ' ');
+  const lastFirst = name.match(/^([^,]+),\s*([^,]+)$/);
+  // "Juan Dela Cruz, Jr." keeps its order; only "Last, First" is turned around.
+  const suffix = /^(jr|sr|ii|iii|iv|v)\.?$/i;
+  if (lastFirst && !suffix.test(lastFirst[2].trim())) name = `${lastFirst[2]} ${lastFirst[1]}`;
+  name = name.replace(/[^\p{L}\p{M}\s.'’-]/gu, ' ').replace(/\s+/g, ' ').trim();
+  return name.replace(/^[^\p{L}\p{M}]+/u, '').slice(0, 100).trim();
+}
+
 export function validateName(value) {
   const error = validateRequiredText(value, 'Full name', 100);
   if (error) return error;

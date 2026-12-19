@@ -54,7 +54,9 @@ export async function handleAuthEmail(req: Request): Promise<Response> {
   // Recruiters must sign up with a work email, not a free email service (FR-AUTH-02).
   if (email_data.email_action_type === "signup") {
     const domainProblem = accountEmailDomainProblem(user.email, user.user_metadata?.role, { supabaseUrl: Deno.env.get("SUPABASE_URL") });
-    if (domainProblem) return json({ error: { http_code: 422, message: domainProblem } }, 422);
+    // Supabase Auth shows a hook's own message only when the reply is HTTP 200 with an
+    // error object; any other status becomes "Unexpected status code returned from hook".
+    if (domainProblem) return json({ error: { http_code: 422, message: domainProblem } });
   }
   const content = AUTH_EMAIL_CONTENT[email_data.email_action_type as keyof typeof AUTH_EMAIL_CONTENT];
 

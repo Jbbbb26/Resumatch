@@ -1,6 +1,6 @@
 import { supabase } from '../../../supabaseClient.js';
 import { apiFetch } from './apiClient.js';
-import { validateAccountEmail, validateEmail, validateName, validatePassword, validateRequiredText } from '../validation.js';
+import { cleanPersonName, validateAccountEmail, validateEmail, validateName, validatePassword, validateRequiredText } from '../validation.js';
 import { clearCandidateProfileCache } from '../candidateProfileCache.js';
 
 export const registerUser = async (email, password, role, fullName, companyName) => {
@@ -142,7 +142,8 @@ export const createPublicProfile = async (userId, email, role, fullName = '') =>
   try {
     const tableName = role === 'recruiter' ? 'employers' : 'candidate_profiles';
     
-    const nameParts = fullName.trim().split(/\s+/);
+    // Google sign-in skips the sign-up form, so its name is cleaned here ("Last, First" → "First Last").
+    const nameParts = (role === 'recruiter' ? fullName.trim() : cleanPersonName(fullName)).split(/\s+/);
     const firstName = nameParts[0] || 'Unknown';
     const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
 
