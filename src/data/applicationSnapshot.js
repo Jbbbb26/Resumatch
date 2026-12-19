@@ -1,5 +1,5 @@
 import { createApplicationForm } from './applicationForm.js';
-import { validateEmail, validateLocation, validateName, validatePhone, validateWebUrl } from './validation.js';
+import { cleanPersonName, validateEmail, validateLocation, validateName, validatePhone, validateWebUrl } from './validation.js';
 
 const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
 
@@ -14,7 +14,8 @@ export function buildApplicationSnapshot(profile, authUser, resumeFile) {
     education: Array.isArray(resumeData.education) ? resumeData.education : (profile?.education || []),
   };
   const base = createApplicationForm(populatedProfile);
-  const fullName = base.fullName.trim() || String(authUser?.user_metadata?.full_name || authUser?.user_metadata?.name || '').trim();
+  // Google names can arrive as "Last, First"; the browser and server clean them the same way.
+  const fullName = cleanPersonName(base.fullName) || cleanPersonName(authUser?.user_metadata?.full_name || authUser?.user_metadata?.name);
   const education = Array.isArray(base.education) ? base.education.filter((entry) =>
     hasText(String(entry.degreeLevel || '')) || hasText(String(entry.fieldOfStudy || '')) || hasText(String(entry.school || ''))
   ) : [];

@@ -38,11 +38,11 @@ export const WORK_EMAIL_MESSAGE = 'Recruiter accounts need a work email on your 
 
 export const isFreeEmailDomain = (domain) => FREE_EMAIL_DOMAINS.has(String(domain ?? '').toLowerCase().replace(/\.$/, ''));
 
-// TEMPORARY (staging only): recruiters may use Gmail and other free email services
-// on the staging Supabase project so testers can create recruiter accounts. Production
-// has a different project URL, so it still requires a work email (FR-AUTH-02).
-// To end this, empty the set below.
-export const FREE_RECRUITER_EMAIL_PROJECTS = new Set(['szrjvrfdjadaltxoqsiq']);
+// Projects where recruiters may use Gmail and other free email services. Empty: every
+// project, staging included, requires a work email (FR-AUTH-02). Ended 2026-12-19.
+// School and company domains such as iskolarngbayan.pup.edu.ph count as work email.
+// To allow free email on a project again for testing, add its project ref here.
+export const FREE_RECRUITER_EMAIL_PROJECTS = new Set([]);
 
 /** True when supabaseUrl belongs to a project that temporarily accepts free recruiter emails. */
 export function allowsFreeRecruiterEmail(supabaseUrl) {
